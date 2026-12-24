@@ -72,6 +72,7 @@ class MainWindow(QMainWindow):
         self.last_result: Optional[BuildResult] = None
         self._build_dir = Path(tempfile.mkdtemp(prefix="bookpdf_session_")).resolve()
         self._dirty = False
+        self._excluded_pages: set[int] = set()
         self._log_lines: list[str] = []
 
         self._parse_worker: Optional[ParseBookWorker] = None
@@ -150,11 +151,13 @@ class MainWindow(QMainWindow):
 
         # Connect signals
         self.tab_file.file_requested.connect(self.open_book_file)
-        self.tab_file.data_changed.connect(self._mark_dirty)
+        self.tab_file.data_changed.connect(self._on_content_changed)
         self.tab_block.settings_changed.connect(self._on_block_settings_changed)
         self.tab_block.preset_loaded_with_cover.connect(self._on_cover_preset_loaded)
         self.tab_cover.settings_changed.connect(self._mark_dirty)
         self.tab_preview.rebuild_requested.connect(self.start_compile)
+        self.tab_preview.exclude_pages_requested.connect(self._on_exclude_pages)
+        self.tab_preview.restore_pages_requested.connect(self._on_restore_pages)
         self.tab_export.rebuild_requested.connect(self.start_compile)
         self.tabs.currentChanged.connect(self._on_tab_changed)
 
@@ -170,6 +173,34 @@ class MainWindow(QMainWindow):
     def _mark_dirty(self):
         self._dirty = True
         self.tab_cover.refresh_geometry_banner()
+
+    def _on_content_changed(self):
+        # Content or chapter structure changed -> clear manual page exclusions so fresh pagination applies
+        self._excluded_pages.clear()
+        self._mark_dirty()
+
+    def _on_exclude_pages(self, visible_page_nums: list):
+        if not self.last_result:
+            return
+        # Map visible (post-exclusion) 1-based page numbers back to raw 1-based page numbers
+        kept_raw = [
+            p for p in range(1, self.last_result.raw_block_pages + 1)
+            if p not in self._excluded_pages
+        ]
+        changed = False
+        for vp in visible_page_nums:
+            if 1 <= vp <= len(kept_raw):
+                self._excluded_pages.add(kept_raw[vp - 1])
+                changed = True
+        if changed:
+            self._log(f"Исключены страницы из итогового PDF: {sorted(self._excluded_pages)}")
+            self.start_compile()
+
+    def _on_restore_pages(self):
+        if self._excluded_pages:
+            self._excluded_pages.clear()
+            self._log("Все исключённые страницы восстановлены.")
+            self.start_compile()
 
     def _on_block_settings_changed(self):
         self._dirty = True
@@ -204,6 +235,7 @@ class MainWindow(QMainWindow):
     def _on_parse_ok(self, doc: BookDocument):
         self.doc = doc
         self.last_result = None
+        self._excluded_pages.clear()
         self._dirty = True
 
         # Reset cover image if it belonged to a previous book, then load extracted cover if present
@@ -238,6 +270,7 @@ class MainWindow(QMainWindow):
             cover_settings=self.cover_settings,
             build_dir=self._build_dir,
             compile_cover=True,
+            excluded_pages=self._excluded_pages if self._excluded_pages else None,
             parent=self,
         )
         self._compile_worker.finished_ok.connect(self._on_compile_ok)

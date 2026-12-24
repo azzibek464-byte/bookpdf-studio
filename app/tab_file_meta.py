@@ -158,6 +158,146 @@ class AddSectionDialog(QDialog):
         )
 
 
+class EditChapterDialog(QDialog):
+    """Edit or delete paragraphs inside a chapter, or split it into two chapters at cursor."""
+
+    def __init__(self, chapter: Chapter, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"Редактор главы: {chapter.title}")
+        self.resize(680, 520)
+        self._chapter = chapter
+        self._token_map: dict[str, object] = {}
+        self.split_chapter: Optional[Chapter] = None
+
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+
+        self.title_edit = QLineEdit(chapter.title)
+        self.kind_combo = QComboBox()
+        self.kind_combo.addItem("Вводный раздел (Введение / Предисловие)", "front")
+        self.kind_combo.addItem("Обычная глава", "chapter")
+        self.kind_combo.addItem("Финальный раздел (Заключение / Библиография)", "back")
+        kidx = self.kind_combo.findData(chapter.kind)
+        if kidx >= 0:
+            self.kind_combo.setCurrentIndex(kidx)
+
+        form.addRow("Название:", self.title_edit)
+        form.addRow("Тип:", self.kind_combo)
+        layout.addLayout(form)
+
+        tip = QLabel(
+            "Вы можете удалять или править любые абзацы. После сохранения книга полностью переверстается "
+            "(номера страниц, оглавление и корешок обновятся автоматически). "
+            "Служебные строки вида [[БЛОК #1]] сохраняют картинки, стихи и таблицы — удалите такую строку, чтобы убрать элемент."
+        )
+        tip.setWordWrap(True)
+        tip.setStyleSheet("color: #5C6573; font-size: 12px;")
+        layout.addWidget(tip)
+
+        self.editor = QPlainTextEdit()
+        self.editor.setPlainText(self._serialize_blocks(chapter.blocks))
+        layout.addWidget(self.editor, 1)
+
+        bottom = QHBoxLayout()
+        self.btn_split = QPushButton("✂ Разделить главу в месте курсора")
+        self.btn_split.setToolTip(
+            "Весь текст ниже курсора станет новой отдельной главой — удобно, если в исходнике слились главы."
+        )
+        self.btn_split.clicked.connect(self._split_at_cursor)
+        bottom.addWidget(self.btn_split)
+        bottom.addStretch(1)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Save).setText("Сохранить и переверстать")
+        buttons.button(QDialogButtonBox.Cancel).setText("Отмена")
+        buttons.accepted.connect(self._apply_and_accept)
+        buttons.rejected.connect(self.reject)
+        bottom.addWidget(buttons)
+        layout.addLayout(bottom)
+
+    def _serialize_blocks(self, blocks: list) -> str:
+        chunks = []
+        tok_num = 1
+        for b in blocks:
+            if isinstance(b, Paragraph) and not any(r.is_footnote or r.bold or r.italic for r in b.runs):
+                txt = b.plain_text().strip()
+                if txt:
+                    chunks.append(txt)
+            elif isinstance(b, Paragraph):
+                # Keep plain editable view while preserving footnotes/formatting if unchanged
+                txt = b.plain_text().strip()
+                if txt:
+                    self._token_map[f"__ORIG_PARA_{txt}"] = b
+                    chunks.append(txt)
+            else:
+                kind_name = type(b).__name__
+                token = f"[[БЛОК #{tok_num}: {kind_name}]]"
+                self._token_map[token] = b
+                chunks.append(token)
+                tok_num += 1
+        return "\n\n".join(chunks)
+
+    def _parse_text_to_blocks(self, text: str) -> list:
+        blocks = []
+        for raw_chunk in text.split("\n\n"):
+            chunk = raw_chunk.strip()
+            if not chunk:
+                continue
+            if chunk in self._token_map:
+                blocks.append(self._token_map[chunk])
+            elif f"__ORIG_PARA_{chunk}" in self._token_map:
+                blocks.append(self._token_map[f"__ORIG_PARA_{chunk}"])
+            else:
+                for line in [ln.strip() for ln in chunk.splitlines() if ln.strip()]:
+                    if line in self._token_map:
+                        blocks.append(self._token_map[line])
+                    else:
+                        blocks.append(Paragraph(runs=[InlineRun(text=line)]))
+        return blocks
+
+    def _split_at_cursor(self):
+        pos = self.editor.textCursor().position()
+        full = self.editor.toPlainText()
+        before = full[:pos].strip()
+        after = full[pos:].strip()
+        if not before or not after:
+            QMessageBox.information(
+                self,
+                "Поставьте курсор в текст",
+                "Поставьте курсор между абзацами, где должна начинаться новая глава.",
+            )
+            return
+        new_title, ok = QInputDialog.getText(
+            self,
+            "Название новой главы",
+            "Введите название для отделяемой главы:",
+            text="Новая глава",
+        )
+        if not ok or not new_title.strip():
+            return
+        self._chapter.title = self.title_edit.text().strip() or self._chapter.title
+        self._chapter.kind = self.kind_combo.currentData()
+        self._chapter.blocks = self._parse_text_to_blocks(before)
+
+        nt = new_title.strip()
+        nkind, nbib = classify_chapter_kind(nt)
+        self.split_chapter = Chapter(
+            title=nt,
+            kind=nkind,
+            blocks=self._parse_text_to_blocks(after),
+            enabled=True,
+            is_bibliography=nbib,
+        )
+        self.accept()
+
+    def _apply_and_accept(self):
+        self._chapter.title = self.title_edit.text().strip() or self._chapter.title
+        self._chapter.kind = self.kind_combo.currentData()
+        _k, self._chapter.is_bibliography = classify_chapter_kind(self._chapter.title)
+        self._chapter.blocks = self._parse_text_to_blocks(self.editor.toPlainText())
+        self.accept()
+
+
 class TabFileMeta(QWidget):
     """Tab 1: File selection, book metadata, and chapter list editor."""
 
@@ -293,14 +433,19 @@ class TabFileMeta(QWidget):
         s_lay.addLayout(btn_row1)
 
         btn_row2 = QHBoxLayout()
-        self.btn_rename_ch = QPushButton("Переименовать")
+        self.btn_edit_ch = QPushButton("Редактировать текст")
+        self.btn_edit_ch.clicked.connect(self._edit_selected_chapter)
+        self.btn_rename_ch = QPushButton("Имя")
         self.btn_rename_ch.clicked.connect(self._rename_selected_chapter)
-        self.btn_up = QPushButton("↑ Выше")
+        self.btn_up = QPushButton("↑")
+        self.btn_up.setFixedWidth(34)
         self.btn_up.clicked.connect(lambda: self._move_chapter(-1))
-        self.btn_down = QPushButton("↓ Ниже")
+        self.btn_down = QPushButton("↓")
+        self.btn_down.setFixedWidth(34)
         self.btn_down.clicked.connect(lambda: self._move_chapter(1))
         self.btn_del_ch = QPushButton("Удалить")
         self.btn_del_ch.clicked.connect(self._delete_selected_chapter)
+        btn_row2.addWidget(self.btn_edit_ch)
         btn_row2.addWidget(self.btn_rename_ch)
         btn_row2.addWidget(self.btn_up)
         btn_row2.addWidget(self.btn_down)
@@ -415,6 +560,23 @@ class TabFileMeta(QWidget):
                 self._doc.chapters.append(ch)
             self._refresh_chapter_list()
             self._refresh_stats()
+            self.data_changed.emit()
+
+    def _edit_selected_chapter(self):
+        if not self._doc:
+            return
+        row = self.chapter_list.currentRow()
+        if row < 0 or row >= len(self._doc.chapters):
+            QMessageBox.information(self, "Выберите главу", "Нажмите на главу в списке, чтобы открыть её текст.")
+            return
+        ch = self._doc.chapters[row]
+        dlg = EditChapterDialog(ch, self)
+        if dlg.exec() == QDialog.Accepted:
+            if dlg.split_chapter is not None:
+                self._doc.chapters.insert(row + 1, dlg.split_chapter)
+            self._refresh_chapter_list()
+            self._refresh_stats()
+            self.chapter_list.setCurrentRow(row)
             self.data_changed.emit()
 
     def _rename_selected_chapter(self):

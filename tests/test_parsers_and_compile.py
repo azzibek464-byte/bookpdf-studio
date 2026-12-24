@@ -364,3 +364,30 @@ def test_markdown_html_rtf_pdf_parsers(tmp_path: Path):
     assert pdf_in_doc.source_format == "pdf"
     assert any("PDF" in w for w in pdf_in_doc.warnings)
     assert len(pdf_in_doc.chapters) >= 1
+
+
+def test_excluded_pages_and_spine_recalc(tmp_path: Path):
+    txt = tmp_path / "book.txt"
+    txt.write_text(
+        "Глава 1. Первая\n\nТекст первой главы.\n\nГлава 2. Вторая\n\nТекст второй главы.\n",
+        encoding="utf-8",
+    )
+    doc = parse_book(txt)
+    full = compile_book_and_cover(
+        doc,
+        BlockSettings(pad_multiple=4),
+        CoverSettings(binding_type="soft_kbs", sheet_thickness_mm=0.2),
+        build_dir=tmp_path / "build_full",
+    )
+    filtered = compile_book_and_cover(
+        doc,
+        BlockSettings(pad_multiple=4),
+        CoverSettings(binding_type="soft_kbs", sheet_thickness_mm=0.2),
+        build_dir=tmp_path / "build_excl",
+        excluded_pages={4, 6},
+    )
+    assert filtered.raw_block_pages == full.block_pages
+    assert filtered.block_pages == full.block_pages - 2
+    assert filtered.excluded_pages == [4, 6]
+    assert filtered.cover_geometry.spine_mm < full.cover_geometry.spine_mm
+

@@ -58,6 +58,15 @@ def test_gui_main_window_smoke(tmp_path: Path):
     assert win.tab_preview.canvas_lbl.pixmap() is not None
     assert not win.tab_preview.canvas_lbl.pixmap().isNull()
 
+    # Test EditChapterDialog paragraph editing & rich block preservation
+    from app.tab_file_meta import EditChapterDialog
+
+    dlg = EditChapterDialog(win.doc.chapters[1])
+    assert "Первый абзац" in dlg.editor.toPlainText()
+    dlg.editor.setPlainText("Отредактированный абзац главы.")
+    dlg._apply_and_accept()
+    assert win.doc.chapters[1].blocks[0].plain_text() == "Отредактированный абзац главы."
+
     # Switch to Cover preview and Single page mode
     win.tab_preview._switch_target("cover")
     assert not win.tab_preview.canvas_lbl.pixmap().isNull()

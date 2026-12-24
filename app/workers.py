@@ -47,6 +47,7 @@ class CompilePdfWorker(QThread):
         cover_settings: CoverSettings,
         build_dir: Optional[Path] = None,
         compile_cover: bool = True,
+        excluded_pages: Optional[set[int]] = None,
         parent=None,
     ):
         super().__init__(parent)
@@ -55,6 +56,7 @@ class CompilePdfWorker(QThread):
         self.cover_settings = cover_settings
         self.build_dir = build_dir
         self.compile_cover = compile_cover
+        self.excluded_pages = set(excluded_pages) if excluded_pages else None
 
     def run(self):
         try:
@@ -64,6 +66,7 @@ class CompilePdfWorker(QThread):
                 cover_settings=self.cover_settings,
                 build_dir=self.build_dir,
                 compile_cover=self.compile_cover,
+                excluded_pages=self.excluded_pages,
             )
             self.finished_ok.emit(result)
         except Exception as exc:

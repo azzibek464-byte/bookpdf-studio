@@ -49,6 +49,14 @@ class BuildResult:
     chapter_pages: List[Tuple[str, int]]  # (title, 1-based page number)
     cover_pdf: Optional[Path] = None
     cover_geometry: Optional[CoverGeometry] = None
+    raw_block_pages: int = 0
+    excluded_pages: List[int] = None  # 1-based excluded pages from raw build
+
+    def __post_init__(self):
+        if self.raw_block_pages == 0:
+            self.raw_block_pages = self.block_pages
+        if self.excluded_pages is None:
+            self.excluded_pages = []
 
 
 def app_fonts_dir() -> Path:
@@ -1241,6 +1249,31 @@ def _crop_marks_typst_spread(geom: CoverGeometry, back_x: float, spine_x: float,
 # Compilation orchestrator
 # ---------------------------------------------------------------------------
 
+def apply_excluded_pages_to_pdf(
+    src_pdf: Path,
+    dst_pdf: Path,
+    excluded_1based: set[int],
+) -> Tuple[int, int]:
+    """Copy src_pdf to dst_pdf omitting 1-based page numbers in excluded_1based.
+
+    Returns (raw_page_count, new_page_count). Never removes all pages.
+    """
+    src = fitz.open(str(src_pdf))
+    dst = fitz.open()
+    try:
+        raw_total = src.page_count
+        kept = [i for i in range(raw_total) if (i + 1) not in excluded_1based]
+        if not kept:
+            kept = [0]
+        for idx in kept:
+            dst.insert_pdf(src, from_page=idx, to_page=idx)
+        dst.save(str(dst_pdf))
+        return raw_total, dst.page_count
+    finally:
+        dst.close()
+        src.close()
+
+
 def compile_book_and_cover(
     doc: BookDocument,
     block_settings: BlockSettings,
@@ -1248,6 +1281,7 @@ def compile_book_and_cover(
     build_dir: Optional[Path] = None,
     extra_font_dirs: Optional[List[Path]] = None,
     compile_cover: bool = True,
+    excluded_pages: Optional[set[int]] = None,
 ) -> BuildResult:
     """Write template.typ, book.typ, cover.typ and compile to PDFs via Python `typst`."""
     if build_dir is None:
@@ -1262,30 +1296,49 @@ def compile_book_and_cover(
     # 1. Write template.typ and book.typ
     template_path = build_dir / "template.typ"
     book_typ_path = build_dir / "book.typ"
+    raw_pdf_path = build_dir / "block_raw.pdf"
     block_pdf_path = build_dir / "block.pdf"
 
     template_path.write_text(generate_template_typ(), encoding="utf-8")
     book_typ_path.write_text(generate_book_typ(doc, block_settings, assets), encoding="utf-8")
 
-    # 2. Compile block.pdf
+    # 2. Compile block_raw.pdf
+    target_compile_path = raw_pdf_path if excluded_pages else block_pdf_path
     try:
         typst.compile(
             input=str(book_typ_path),
-            output=str(block_pdf_path),
+            output=str(target_compile_path),
             root=str(build_dir),
             font_paths=font_paths,
         )
     except Exception as exc:
         raise RuntimeError(f"Ошибка компиляции книжного блока в Typst:\n{exc}") from exc
 
-    # 3. Inspect real page count and chapter TOC bookmarks from compiled block.pdf
-    block_pages, chapter_pages = _inspect_compiled_block_pdf(block_pdf_path)
+    # 3. Optionally exclude specific pages & inspect final page count / bookmarks
+    active_excluded: List[int] = []
+    if excluded_pages:
+        raw_total, _new_total = apply_excluded_pages_to_pdf(raw_pdf_path, block_pdf_path, excluded_pages)
+        active_excluded = sorted(p for p in excluded_pages if 1 <= p <= raw_total)
+        # Re-read chapter TOC from raw PDF and remap page indices after exclusions
+        _, raw_chapters = _inspect_compiled_block_pdf(raw_pdf_path)
+        block_pages, _ = _inspect_compiled_block_pdf(block_pdf_path)
+        chapter_pages = []
+        for title, orig_p in raw_chapters:
+            if orig_p in excluded_pages:
+                continue
+            shift = sum(1 for ep in active_excluded if ep < orig_p)
+            chapter_pages.append((title, max(1, orig_p - shift)))
+    else:
+        block_pages, chapter_pages = _inspect_compiled_block_pdf(block_pdf_path)
+        raw_total = block_pages
 
     result = BuildResult(
         build_dir=build_dir,
         block_pdf=block_pdf_path,
         block_pages=block_pages,
         chapter_pages=chapter_pages,
+        raw_block_pages=raw_total,
+        excluded_pages=active_excluded,
     )
 
     # 4. Generate & compile cover.typ with exact compiled page count

@@ -11,7 +11,9 @@ from PySide6.QtGui import QImage, QPainter, QPen, QPixmap, QColor
 from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
+    QMessageBox,
     QPushButton,
     QScrollArea,
     QSpinBox,
@@ -26,6 +28,8 @@ class TabPreview(QWidget):
     """Tab 4: Built-in viewer for block.pdf (single / spread) and cover.pdf."""
 
     rebuild_requested = Signal()
+    exclude_pages_requested = Signal(list)   # list of 1-based page numbers in current view
+    restore_pages_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -107,6 +111,16 @@ class TabPreview(QWidget):
         self.btn_zoom_reset = QPushButton("100%")
         self.btn_zoom_reset.clicked.connect(self._reset_zoom)
 
+        self.btn_exclude_page = QPushButton("Исключить стр…")
+        self.btn_exclude_page.setToolTip(
+            "Убрать конкретную страницу из итогового PDF (например, лишний оборот) с пересчётом корешка обложки."
+        )
+        self.btn_exclude_page.clicked.connect(self._ask_exclude_page)
+
+        self.btn_restore_pages = QPushButton("Вернуть все стр.")
+        self.btn_restore_pages.setVisible(False)
+        self.btn_restore_pages.clicked.connect(self.restore_pages_requested.emit)
+
         self.status_badge = QLabel("Ожидание сборки")
         self.status_badge.setStyleSheet("color: #5C6573;")
 
@@ -114,6 +128,9 @@ class TabPreview(QWidget):
         bar2.addWidget(self.btn_next)
         bar2.addWidget(self.page_spin)
         bar2.addWidget(self.page_info_lbl)
+        bar2.addSpacing(8)
+        bar2.addWidget(self.btn_exclude_page)
+        bar2.addWidget(self.btn_restore_pages)
         bar2.addStretch(1)
         bar2.addWidget(self.status_badge)
         bar2.addSpacing(12)
@@ -135,13 +152,43 @@ class TabPreview(QWidget):
         self.scroll_area.setWidget(self.canvas_lbl)
         layout.addWidget(self.scroll_area, 1)
 
+    def _ask_exclude_page(self):
+        if not self._result or self._mode_target != "block":
+            return
+        cur_p = self.page_spin.value()
+        text, ok = QInputDialog.getText(
+            self,
+            "Исключить страницы из PDF",
+            "Укажите номера страниц для исключения (через запятую, например: 4 или 4, 6).\n"
+            "Корешок обложки пересчитается автоматически.\n"
+            "Совет: чтобы удалить текст внутри главы без сбоя нумерации, лучше использовать «Редактировать текст» на вкладке 1.",
+            text=str(cur_p),
+        )
+        if not ok or not text.strip():
+            return
+        nums = []
+        for part in text.replace(";", ",").split(","):
+            p = part.strip()
+            if p.isdigit():
+                n = int(p)
+                if 1 <= n <= self._result.block_pages:
+                    nums.append(n)
+        if not nums:
+            QMessageBox.warning(self, "Некорректный номер", "Введите корректные номера страниц.")
+            return
+        self.exclude_pages_requested.emit(nums)
+
     def set_building_state(self, building: bool):
         self.btn_rebuild.setEnabled(not building)
         self.status_badge.setText("⏳ Сборка PDF…" if building else "✓ Готово")
 
     def load_build_result(self, result: BuildResult):
         self._result = result
-        self.status_badge.setText(f"✓ Собрано ({result.block_pages} стр.)")
+        excl_note = f" (искл.: {len(result.excluded_pages)})" if result.excluded_pages else ""
+        self.status_badge.setText(f"✓ Собрано ({result.block_pages} стр.{excl_note})")
+        self.btn_restore_pages.setVisible(bool(result.excluded_pages))
+        if result.excluded_pages:
+            self.btn_restore_pages.setText(f"Вернуть все стр. ({len(result.excluded_pages)})")
 
         # Populate chapter jump combo
         self.chapter_combo.blockSignals(True)
@@ -171,6 +218,7 @@ class TabPreview(QWidget):
         self.btn_show_cover.setChecked(target == "cover")
         self.view_mode_combo.setEnabled(target == "block")
         self.chapter_combo.setEnabled(target == "block")
+        self.btn_exclude_page.setEnabled(target == "block")
         self._open_active_pdf(keep_position=False)
 
     def _open_active_pdf(self, keep_position: bool = False):
