@@ -280,6 +280,14 @@ DEFAULT_FONT_FALLBACK = [
 ]
 
 
+CHAPTER_STYLES = {
+    "classic": "Классика с линейкой (по центру)",
+    "dropcap": "Классика с буквицей (крупная заглавная буква)",
+    "minimal": "Современный минимализм (по левому краю)",
+    "magazine": "Нон-фикшн / журнальный (с номером главы и акцентом)",
+}
+
+
 @dataclass
 class BlockSettings:
     paper_preset: str = "A5"
@@ -296,6 +304,7 @@ class BlockSettings:
     font_size_pt: float = 10.0
     line_leading_em: float = 0.72  # Typst par(leading: ...) ~ distance between lines
     first_line_indent_cm: float = 0.65
+    chapter_style: str = "classic"  # classic | dropcap | minimal | magazine
 
     start_chapters_odd: bool = True
     toc_depth: int = 1  # 0 = no TOC, 1 = chapters only, 2 = chapters + subsections

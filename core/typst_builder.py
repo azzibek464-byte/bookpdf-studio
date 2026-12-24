@@ -124,16 +124,26 @@ def generate_template_typ() -> str:
   }
 }
 
+#let ch-num-state = state("book-ch-num", 0)
+#let ch-is-front = state("book-ch-front", false)
+
 #let chapter(title, start-odd: true, body) = {
   recto-break(start-odd: start-odd)
+  ch-is-front.update(false)
+  ch-num-state.update(n => n + 1)
   heading(level: 1, title)
   body
 }
 
 #let frontsec(title, start-odd: true, body) = {
   recto-break(start-odd: start-odd)
+  ch-is-front.update(true)
   heading(level: 1, title)
   body
+}
+
+#let dropcap-para(lead, rest) = {
+  par(first-line-indent: 0pt)[#box(inset: (right: 1.5pt))[#text(size: 2.35em, weight: "bold")[#lead]]#rest]
 }
 
 #let epigraph(author: "", body) = {
@@ -287,6 +297,7 @@ def generate_template_typ() -> str:
   font-size: 10pt,
   line-leading: 0.72em,
   first-line-indent: 0.65cm,
+  chapter-style: "classic",
   toc-depth: 1,
   show-headers: true,
   page-num-pos: "outer",
@@ -328,15 +339,42 @@ def generate_template_typ() -> str:
 
   show heading.where(level: 1): it => {
     set par(first-line-indent: 0pt, justify: false)
-    v(1.6cm, weak: false)
-    align(center)[
-      #block(sticky: true)[
-        #text(size: 1.42em, weight: "bold", tracking: 0.02em)[#it.body]
-        #v(0.45em)
-        #line(length: 2.2cm, stroke: 0.55pt + luma(130))
+    if chapter-style == "minimal" {
+      v(1.25cm, weak: false)
+      block(sticky: true, width: 100%)[
+        #text(size: 1.48em, weight: "bold", tracking: 0.01em)[#it.body]
+        #v(0.35em)
+        #line(length: 100%, stroke: 0.45pt + luma(170))
       ]
-    ]
-    v(0.9cm, weak: false)
+      v(0.75cm, weak: false)
+    } else if chapter-style == "magazine" {
+      v(1.15cm, weak: false)
+      block(sticky: true, width: 100%)[
+        #context {
+          let is-fr = ch-is-front.get()
+          let num = ch-num-state.get()
+          if not is-fr and num > 0 [
+            #let num-str = if num < 10 { "0" + str(num) } else { str(num) }
+            #text(size: 0.78em, weight: "semibold", tracking: 0.16em, fill: luma(95))[#("ГЛАВА " + num-str)]
+            #v(0.25em)
+          ]
+        }
+        #text(size: 1.52em, weight: "bold", tracking: 0.01em)[#it.body]
+        #v(0.45em)
+        #line(length: 2.0cm, stroke: 1.5pt + luma(45))
+      ]
+      v(0.8cm, weak: false)
+    } else {
+      v(1.6cm, weak: false)
+      align(center)[
+        #block(sticky: true)[
+          #text(size: 1.42em, weight: "bold", tracking: 0.02em)[#it.body]
+          #v(0.45em)
+          #line(length: 2.2cm, stroke: 0.55pt + luma(130))
+        ]
+      ]
+      v(0.9cm, weak: false)
+    }
   }
 
   show heading.where(level: 2): it => {
@@ -857,6 +895,32 @@ def _render_section(sec: Section, settings: BlockSettings, assets: _AssetCollect
     return "\n".join(out)
 
 
+def _render_dropcap_paragraph(para: Paragraph, settings: BlockSettings) -> Optional[str]:
+    """Render a paragraph with a raised Cyrillic/Latin initial letter (буквица)."""
+    if not para.runs or para.align != "justify":
+        return None
+    first = para.runs[0]
+    if first.is_footnote or first.code or not first.text:
+        return None
+    stripped = first.text.lstrip()
+    if len(stripped) < 2 or not stripped[0].isalpha():
+        return None
+
+    lead_char = escape_content(stripped[0].upper())
+    rest_first = InlineRun(
+        text=stripped[1:],
+        bold=first.bold,
+        italic=first.italic,
+        strike=first.strike,
+        sup=first.sup,
+        sub=first.sub,
+        code=first.code,
+    )
+    rest_runs = [rest_first] + para.runs[1:]
+    rest_rendered = _render_runs(rest_runs, settings)
+    return f"#dropcap-para([{lead_char}])[{rest_rendered}]\n"
+
+
 def _render_chapter(ch: Chapter, settings: BlockSettings, assets: _AssetCollector) -> str:
     title_rendered = _render_text_node(ch.title.strip() or "Глава", settings, is_line_start=True)
     fn_name = "frontsec" if ch.kind in ("front", "back") else "chapter"
@@ -865,7 +929,6 @@ def _render_chapter(ch: Chapter, settings: BlockSettings, assets: _AssetCollecto
     blocks_to_render = ch.blocks
     if ch.is_bibliography and settings.clean_artifacts:
         # Deduplicate identical bibliographic entries
-        plain_lines = []
         kept_blocks: List[Block] = []
         seen_keys = set()
         for b in ch.blocks:
@@ -877,8 +940,19 @@ def _render_chapter(ch: Chapter, settings: BlockSettings, assets: _AssetCollecto
             kept_blocks.append(b)
         blocks_to_render = kept_blocks
 
+    use_dropcap = (settings.chapter_style == "dropcap") and (not ch.is_bibliography)
+    dropcap_done = False
+
     body_parts: List[str] = []
     for b in blocks_to_render:
+        if use_dropcap and not dropcap_done and isinstance(b, Paragraph):
+            plain = b.plain_text()
+            if not (settings.clean_artifacts and is_artifact_line(plain)):
+                dc = _render_dropcap_paragraph(b, settings)
+                if dc:
+                    body_parts.append(dc)
+                    dropcap_done = True
+                    continue
         rendered = _render_block(b, settings, assets, is_bibliography=ch.is_bibliography)
         if rendered:
             body_parts.append(rendered)
@@ -936,6 +1010,7 @@ def generate_book_typ(
   font-size: {settings.font_size_pt:.2f}pt,
   line-leading: {settings.line_leading_em:.2f}em,
   first-line-indent: {settings.first_line_indent_cm:.2f}cm,
+  chapter-style: "{escape_str(settings.chapter_style or 'classic')}",
   toc-depth: {int(settings.toc_depth)},
   show-headers: {"true" if settings.show_running_headers else "false"},
   page-num-pos: "{escape_str(settings.page_number_position)}",

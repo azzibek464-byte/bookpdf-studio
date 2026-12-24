@@ -22,11 +22,14 @@ def main() -> int:
     win = MainWindow()
     win.show()
 
-    # Optional CLI argument: open a book directly (e.g., drag onto run.bat / .exe)
-    if len(sys.argv) > 1:
-        candidate = Path(sys.argv[1])
-        if candidate.exists() and candidate.is_file():
-            win.open_book_file(str(candidate.resolve()))
+    # Optional CLI arguments: open 1 book, a .bookproj, or merge multiple files dropped onto exe/bat
+    cli_files = [
+        str(Path(arg).resolve())
+        for arg in sys.argv[1:]
+        if Path(arg).exists() and Path(arg).is_file()
+    ]
+    if cli_files:
+        win.open_book_files(cli_files)
 
     return app.exec()
 

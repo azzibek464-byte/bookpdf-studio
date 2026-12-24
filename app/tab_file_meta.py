@@ -31,15 +31,17 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core.cleaner import clean_library_ads, count_library_ads
 from core.model import BookDocument, BookMeta, Chapter, InlineRun, Paragraph
 from core.parsers import file_dialog_filter
 from core.parsers.utils import auto_split_single_chapter_book, classify_chapter_kind
 
 
 class DropZoneFrame(QFrame):
-    """Drag & drop zone for book files."""
+    """Drag & drop zone supporting single book, multi-file collection, or .bookproj project."""
 
-    file_dropped = Signal(str)
+    files_dropped = Signal(list)
+    append_files_clicked = Signal(list)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -49,13 +51,13 @@ class DropZoneFrame(QFrame):
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(18, 12, 18, 12)
-        layout.setSpacing(14)
+        layout.setSpacing(12)
 
         text_box = QVBoxLayout()
-        self.title_lbl = QLabel("Перетащите файл книги сюда")
+        self.title_lbl = QLabel("Перетащите файл книги (или сразу несколько для сборника)")
         self.title_lbl.setStyleSheet("font-size: 15px; font-weight: 700; color: #1D3557; background: transparent;")
         self.sub_lbl = QLabel(
-            "Поддерживаются: FB2, FB2.ZIP, EPUB, DOCX, TXT, MD, MOBI, AZW3, HTML, RTF, ODT, PDF"
+            "FB2, FB2.ZIP, EPUB, DOCX, TXT, MD, MOBI, AZW3, HTML, RTF, ODT, PDF или проект .bookproj"
         )
         self.sub_lbl.setStyleSheet("color: #5C6573; font-size: 12px; background: transparent;")
         self.sub_lbl.setWordWrap(True)
@@ -63,20 +65,38 @@ class DropZoneFrame(QFrame):
         text_box.addWidget(self.sub_lbl)
         layout.addLayout(text_box, 1)
 
-        self.browse_btn = QPushButton("Выбрать файл…")
+        self.append_btn = QPushButton("+ Добавить в сборник…")
+        self.append_btn.setToolTip(
+            "Доклеить ещё один или несколько файлов (рассказы, главы) в конец текущей книги."
+        )
+        self.append_btn.setEnabled(False)
+        self.append_btn.clicked.connect(self._choose_append_files)
+        layout.addWidget(self.append_btn)
+
+        self.browse_btn = QPushButton("Выбрать файл(ы)…")
         self.browse_btn.setProperty("primary", True)
-        self.browse_btn.clicked.connect(self._choose_file)
+        self.browse_btn.clicked.connect(self._choose_files)
         layout.addWidget(self.browse_btn)
 
-    def _choose_file(self):
-        path, _ = QFileDialog.getOpenFileName(
+    def _choose_files(self):
+        paths, _ = QFileDialog.getOpenFileNames(
             self,
-            "Выберите файл книги",
+            "Выберите книгу (или несколько файлов для склейки в сборник)",
+            "",
+            file_dialog_filter() + ";;Проект BookPDF Studio (*.bookproj)",
+        )
+        if paths:
+            self.files_dropped.emit(paths)
+
+    def _choose_append_files(self):
+        paths, _ = QFileDialog.getOpenFileNames(
+            self,
+            "Выберите файлы для добавления в сборник",
             "",
             file_dialog_filter(),
         )
-        if path:
-            self.file_dropped.emit(path)
+        if paths:
+            self.append_files_clicked.emit(paths)
 
     def dragEnterEvent(self, event: QDragEnterEvent):
         if event.mimeData().hasUrls():
@@ -94,11 +114,9 @@ class DropZoneFrame(QFrame):
     def dropEvent(self, event: QDropEvent):
         self.setProperty("dragActive", False)
         self.style().polish(self)
-        urls = event.mimeData().urls()
-        if urls:
-            local = urls[0].toLocalFile()
-            if local:
-                self.file_dropped.emit(local)
+        paths = [u.toLocalFile() for u in event.mimeData().urls() if u.toLocalFile()]
+        if paths:
+            self.files_dropped.emit(paths)
 
 
 class AddSectionDialog(QDialog):
@@ -299,9 +317,10 @@ class EditChapterDialog(QDialog):
 
 
 class TabFileMeta(QWidget):
-    """Tab 1: File selection, book metadata, and chapter list editor."""
+    """Tab 1: File selection, collection merging, metadata, ad cleaning, and chapter list editor."""
 
-    file_requested = Signal(str)
+    files_requested = Signal(list)
+    append_files_requested = Signal(list)
     data_changed = Signal()
 
     def __init__(self, parent=None):
@@ -317,7 +336,8 @@ class TabFileMeta(QWidget):
 
         # 1. Drop zone
         self.drop_zone = DropZoneFrame()
-        self.drop_zone.file_dropped.connect(self.file_requested.emit)
+        self.drop_zone.files_dropped.connect(self.files_requested.emit)
+        self.drop_zone.append_files_clicked.connect(self.append_files_requested.emit)
         root.addWidget(self.drop_zone)
 
         # 2. Stats & warnings banners
@@ -452,6 +472,13 @@ class TabFileMeta(QWidget):
         btn_row2.addWidget(self.btn_del_ch)
         s_lay.addLayout(btn_row2)
 
+        self.btn_clean_ads = QPushButton("🧹 Очистить рекламу электронных библиотек")
+        self.btn_clean_ads.setToolTip(
+            "Находит и убирает рекламные вставки сайтов (ЛитРес, Флибуста, RoyalLib, «Спасибо, что скачали…»)."
+        )
+        self.btn_clean_ads.clicked.connect(self._clean_library_ads)
+        s_lay.addWidget(self.btn_clean_ads)
+
         splitter.addWidget(struct_group)
         splitter.setStretchFactor(0, 58)
         splitter.setStretchFactor(1, 42)
@@ -475,10 +502,15 @@ class TabFileMeta(QWidget):
             self.ed_copyright.setText(m.copyright_text)
             self.ed_annotation.setPlainText(m.annotation)
 
-            fname = Path(doc.source_path).name if doc.source_path else "Документ"
-            self.drop_zone.title_lbl.setText(f"Открыта книга: {fname}")
+            self.drop_zone.append_btn.setEnabled(True)
+            if doc.source_format == "collection":
+                self.drop_zone.title_lbl.setText(f"Открыт сборник: {m.title}")
+            else:
+                fname = Path(doc.source_path).name if doc.source_path else "Документ"
+                self.drop_zone.title_lbl.setText(f"Открыта книга: {fname}")
             self._refresh_stats()
             self._refresh_chapter_list()
+            self._refresh_ad_badge()
 
             if doc.warnings:
                 self.warn_label.setText("⚠ " + "\n⚠ ".join(doc.warnings))
@@ -487,6 +519,42 @@ class TabFileMeta(QWidget):
                 self.warn_label.setVisible(False)
         finally:
             self._syncing = False
+
+    def _refresh_ad_badge(self):
+        if not self._doc:
+            self.btn_clean_ads.setText("🧹 Очистить рекламу электронных библиотек")
+            return
+        found = count_library_ads(self._doc)
+        if found > 0:
+            self.btn_clean_ads.setText(f"🧹 Очистить рекламу библиотек (найдено: {found})")
+        else:
+            self.btn_clean_ads.setText("🧹 Проверить на рекламу библиотек (чисто)")
+
+    def _clean_library_ads(self):
+        if not self._doc:
+            QMessageBox.information(self, "Сначала откройте книгу", "Перетащите или выберите файл книги.")
+            return
+        report = clean_library_ads(self._doc)
+        self._refresh_chapter_list()
+        self._refresh_stats()
+        self._refresh_ad_badge()
+        if report.total_cleaned == 0:
+            QMessageBox.information(
+                self,
+                "Реклама не найдена",
+                "В тексте книги не обнаружено рекламных вставок электронных библиотек.",
+            )
+            return
+        self.data_changed.emit()
+        details = "\n• ".join(report.examples) if report.examples else ""
+        msg = (
+            f"Очистка завершена!\n"
+            f"Удалено рекламных абзацев: {report.removed_paragraphs}\n"
+            f"Скрыто рекламных разделов: {report.disabled_chapters}"
+        )
+        if details:
+            msg += f"\n\nПримеры убранного мусора:\n• {details}"
+        QMessageBox.information(self, "Реклама очищена", msg)
 
     def _refresh_stats(self):
         if not self._doc:

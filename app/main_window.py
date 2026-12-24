@@ -1,17 +1,18 @@
-"""Main PySide6 window for BookPDF Studio coordinating all 5 tabs and background builds."""
+"""Main PySide6 window for BookPDF Studio coordinating all 5 tabs, projects, merging, and builds."""
 
 from __future__ import annotations
 
 import shutil
 import tempfile
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QDragEnterEvent, QDropEvent
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
+    QFileDialog,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -31,8 +32,9 @@ from app.tab_export import TabExport
 from app.tab_file_meta import TabFileMeta
 from app.tab_preview import TabPreview
 from app.theme import APP_STYLESHEET
-from app.workers import CompilePdfWorker, ParseBookWorker
+from app.workers import AppendFilesWorker, CompilePdfWorker, ParseBookWorker
 from core.model import BlockSettings, BookDocument, BookMeta, CoverSettings
+from core.project_io import load_project, save_project
 from core.typst_builder import BuildResult
 
 
@@ -60,8 +62,8 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("BookPDF Studio — Вёрстка книг в типографский PDF")
-        self.resize(1160, 760)
-        self.setMinimumSize(920, 620)
+        self.resize(1180, 770)
+        self.setMinimumSize(940, 620)
         self.setAcceptDrops(True)
         self.setStyleSheet(APP_STYLESHEET)
 
@@ -76,6 +78,7 @@ class MainWindow(QMainWindow):
         self._log_lines: list[str] = []
 
         self._parse_worker: Optional[ParseBookWorker] = None
+        self._append_worker: Optional[AppendFilesWorker] = None
         self._compile_worker: Optional[CompilePdfWorker] = None
 
         self._build_ui()
@@ -93,18 +96,29 @@ class MainWindow(QMainWindow):
         tagline = QLabel("Книжная вёрстка уровня типографии на движке Typst")
         tagline.setStyleSheet("color: #6C757D; font-size: 12px;")
 
+        self.btn_open_proj = QPushButton("📂 Открыть проект")
+        self.btn_open_proj.setToolTip("Открыть ранее сохранённый проект книги (.bookproj)")
+        self.btn_open_proj.clicked.connect(self._open_project_dialog)
+
+        self.btn_save_proj = QPushButton("💾 Сохранить проект")
+        self.btn_save_proj.setToolTip("Сохранить правки глав, настройки и обложку в файл .bookproj")
+        self.btn_save_proj.setEnabled(False)
+        self.btn_save_proj.clicked.connect(self._save_project_dialog)
+
         self.btn_quick_compile = QPushButton("⚡ Собрать PDF и предпросмотр")
         self.btn_quick_compile.setProperty("primary", True)
         self.btn_quick_compile.setEnabled(False)
         self.btn_quick_compile.clicked.connect(self._compile_and_show_preview)
 
-        self.btn_log = QPushButton("Подробнее / Лог")
+        self.btn_log = QPushButton("Лог")
         self.btn_log.clicked.connect(self._show_log_dialog)
 
         top_bar.addWidget(brand)
         top_bar.addSpacing(8)
         top_bar.addWidget(tagline)
         top_bar.addStretch(1)
+        top_bar.addWidget(self.btn_open_proj)
+        top_bar.addWidget(self.btn_save_proj)
         top_bar.addWidget(self.btn_quick_compile)
         top_bar.addWidget(self.btn_log)
         root.addLayout(top_bar)
@@ -140,7 +154,7 @@ class MainWindow(QMainWindow):
 
         # Status bar with progress bar
         sb = QStatusBar()
-        self.status_lbl = QLabel("Готов к работе. Перетащите файл книги в окно.")
+        self.status_lbl = QLabel("Готов к работе. Перетащите файл книги (или несколько файлов) в окно.")
         self.progress = QProgressBar()
         self.progress.setMaximumWidth(180)
         self.progress.setRange(0, 0)
@@ -150,7 +164,8 @@ class MainWindow(QMainWindow):
         self.setStatusBar(sb)
 
         # Connect signals
-        self.tab_file.file_requested.connect(self.open_book_file)
+        self.tab_file.files_requested.connect(self.open_book_files)
+        self.tab_file.append_files_requested.connect(self.append_book_files)
         self.tab_file.data_changed.connect(self._on_content_changed)
         self.tab_block.settings_changed.connect(self._on_block_settings_changed)
         self.tab_block.preset_loaded_with_cover.connect(self._on_cover_preset_loaded)
@@ -167,7 +182,9 @@ class MainWindow(QMainWindow):
     def _set_busy(self, busy: bool, status_text: str):
         self.progress.setVisible(busy)
         self.status_lbl.setText(status_text)
-        self.btn_quick_compile.setEnabled((not busy) and (self.doc is not None))
+        has_doc = self.doc is not None
+        self.btn_quick_compile.setEnabled((not busy) and has_doc)
+        self.btn_save_proj.setEnabled((not busy) and has_doc)
         self.tab_preview.set_building_state(busy)
 
     def _mark_dirty(self):
@@ -175,14 +192,12 @@ class MainWindow(QMainWindow):
         self.tab_cover.refresh_geometry_banner()
 
     def _on_content_changed(self):
-        # Content or chapter structure changed -> clear manual page exclusions so fresh pagination applies
         self._excluded_pages.clear()
         self._mark_dirty()
 
     def _on_exclude_pages(self, visible_page_nums: list):
         if not self.last_result:
             return
-        # Map visible (post-exclusion) 1-based page numbers back to raw 1-based page numbers
         kept_raw = [
             p for p in range(1, self.last_result.raw_block_pages + 1)
             if p not in self._excluded_pages
@@ -213,7 +228,6 @@ class MainWindow(QMainWindow):
         self._dirty = True
 
     def _on_tab_changed(self, idx: int):
-        # Auto-compile when user opens Preview (3) or Export (4) and changes are pending
         if idx in (3, 4) and self.doc is not None and (self._dirty or self.last_result is None):
             self.start_compile()
 
@@ -221,16 +235,129 @@ class MainWindow(QMainWindow):
         self.tabs.setCurrentIndex(3)
         self.start_compile()
 
+    # ------------------------------------------------------------------
+    # Project Save / Load (.bookproj)
+    # ------------------------------------------------------------------
+
+    def _save_project_dialog(self):
+        if self.doc is None:
+            return
+        from app.tab_export import _safe_filename_stem
+
+        stem = _safe_filename_stem(self.doc.meta.title)
+        path_str, _ = QFileDialog.getSaveFileName(
+            self,
+            "Сохранить проект книги",
+            f"{stem}.bookproj",
+            "Проект BookPDF Studio (*.bookproj)",
+        )
+        if not path_str:
+            return
+        try:
+            saved = save_project(
+                path_str,
+                self.doc,
+                self.block_settings,
+                self.cover_settings,
+                self._excluded_pages,
+            )
+            self._log(f"Проект сохранён: {saved}")
+            QMessageBox.information(
+                self,
+                "Проект сохранён",
+                f"Все правки глав, настройки и обложка сохранены в:\n{saved}",
+            )
+        except Exception as exc:
+            QMessageBox.critical(self, "Ошибка сохранения проекта", f"Не удалось сохранить проект:\n{exc}")
+
+    def _open_project_dialog(self):
+        path_str, _ = QFileDialog.getOpenFileName(
+            self,
+            "Открыть проект BookPDF Studio",
+            "",
+            "Проект BookPDF Studio (*.bookproj)",
+        )
+        if path_str:
+            self.open_project_file(path_str)
+
+    def open_project_file(self, path_str: str):
+        try:
+            doc, blk, cov, excl = load_project(path_str)
+            self.doc = doc
+            self.last_result = None
+            self._excluded_pages = excl
+            self._dirty = True
+
+            for k, v in blk.to_dict().items():
+                setattr(self.block_settings, k, v)
+            for k, v in cov.to_dict().items():
+                setattr(self.cover_settings, k, v)
+
+            self.tab_file.load_document(doc)
+            self.tab_block.load_from_settings(self.block_settings)
+            self.tab_cover.load_from_settings(self.cover_settings)
+            self._log(f"Открыт проект: {path_str} («{doc.meta.title}», глав: {len(doc.chapters)})")
+            self._set_busy(False, f"Проект «{doc.meta.title}» загружен. Готово к вёрстке.")
+        except Exception as exc:
+            QMessageBox.critical(self, "Ошибка открытия проекта", f"Не удалось открыть проект:\n{exc}")
+
+    # ------------------------------------------------------------------
+    # Opening single file, multi-file collection, or appending files
+    # ------------------------------------------------------------------
+
     def open_book_file(self, file_path: str):
+        self.open_book_files([file_path])
+
+    def open_book_files(self, file_paths: List[str]):
+        paths = [p for p in file_paths if p]
+        if not paths:
+            return
+        if len(paths) == 1 and Path(paths[0]).suffix.lower() == ".bookproj":
+            self.open_project_file(paths[0])
+            return
         if self._parse_worker and self._parse_worker.isRunning():
             return
-        self._log(f"Открытие файла: {file_path}")
-        self._set_busy(True, f"Чтение и разбор книги: {Path(file_path).name}…")
 
-        self._parse_worker = ParseBookWorker(file_path, self)
+        if len(paths) > 1:
+            self._log(f"Склейка сборника из {len(paths)} файлов…")
+            self._set_busy(True, f"Чтение и склейка {len(paths)} файлов в один сборник…")
+        else:
+            self._log(f"Открытие файла: {paths[0]}")
+            self._set_busy(True, f"Чтение и разбор книги: {Path(paths[0]).name}…")
+
+        self._parse_worker = ParseBookWorker(paths, self)
         self._parse_worker.finished_ok.connect(self._on_parse_ok)
         self._parse_worker.failed.connect(self._on_worker_error)
         self._parse_worker.start()
+
+    def append_book_files(self, file_paths: List[str]):
+        paths = [p for p in file_paths if p]
+        if not paths:
+            return
+        if self.doc is None:
+            self.open_book_files(paths)
+            return
+        if self._append_worker and self._append_worker.isRunning():
+            return
+
+        self._log(f"Добавление {len(paths)} файл(ов) в сборник…")
+        self._set_busy(True, f"Добавление {len(paths)} файл(ов) в книгу…")
+
+        self._append_worker = AppendFilesWorker(self.doc, paths, self)
+        self._append_worker.finished_ok.connect(self._on_append_ok)
+        self._append_worker.failed.connect(self._on_worker_error)
+        self._append_worker.start()
+
+    def _on_append_ok(self, added_chapters: int):
+        if self.doc is None:
+            return
+        self.doc.source_format = "collection"
+        self._excluded_pages.clear()
+        self._dirty = True
+        self.tab_file.load_document(self.doc)
+        msg = f"Добавлено разделов в сборник: {added_chapters} (всего глав: {len(self.doc.chapters)})."
+        self._log(msg)
+        self._set_busy(False, msg)
 
     def _on_parse_ok(self, doc: BookDocument):
         self.doc = doc
@@ -238,7 +365,6 @@ class MainWindow(QMainWindow):
         self._excluded_pages.clear()
         self._dirty = True
 
-        # Reset cover image if it belonged to a previous book, then load extracted cover if present
         self.cover_settings.image_path = ""
         self.cover_settings.front_mode = "vector"
         self.cover_settings.image_has_text = False
@@ -253,6 +379,10 @@ class MainWindow(QMainWindow):
             f"глав: {len(doc.chapters)}, сносок: {doc.total_footnotes()}, фото: {doc.total_images()}"
         )
         self._set_busy(False, f"Книга «{doc.meta.title}» загружена ({len(doc.chapters)} глав). Готово к вёрстке.")
+
+    # ------------------------------------------------------------------
+    # Compilation
+    # ------------------------------------------------------------------
 
     def start_compile(self):
         if self.doc is None:
@@ -295,7 +425,7 @@ class MainWindow(QMainWindow):
 
     def _on_worker_error(self, friendly_msg: str, tb: str):
         self._log(f"ОШИБКА: {friendly_msg}\n{tb}")
-        self._set_busy(False, "Произошла ошибка. Нажмите «Подробнее / Лог» для деталей.")
+        self._set_busy(False, "Произошла ошибка. Нажмите «Лог» для деталей.")
 
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Critical)
@@ -309,7 +439,6 @@ class MainWindow(QMainWindow):
         dlg = LogDialog("\n".join(self._log_lines), self)
         dlg.exec()
 
-    # Allow drag & drop anywhere on the window
     def dragEnterEvent(self, event: QDragEnterEvent):
         if event.mimeData().hasUrls():
             event.acceptProposedAction()
@@ -317,12 +446,10 @@ class MainWindow(QMainWindow):
             event.ignore()
 
     def dropEvent(self, event: QDropEvent):
-        urls = event.mimeData().urls()
-        if urls:
-            local = urls[0].toLocalFile()
-            if local:
-                self.tabs.setCurrentIndex(0)
-                self.open_book_file(local)
+        paths = [u.toLocalFile() for u in event.mimeData().urls() if u.toLocalFile()]
+        if paths:
+            self.tabs.setCurrentIndex(0)
+            self.open_book_files(paths)
 
     def closeEvent(self, event):
         try:

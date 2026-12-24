@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 from core.model import (
     BINDING_MARGIN_PRESETS,
     BlockSettings,
+    CHAPTER_STYLES,
     CoverSettings,
     DEFAULT_FONT_FALLBACK,
     PAPER_PRESETS,
@@ -201,6 +202,10 @@ class TabBlockLayout(QWidget):
         self.chk_cols_lists = QCheckBox("Верстать длинные списки коротких слов (словари) в 2–3 колонки")
         self.chk_pure_black = QCheckBox("Чистый чёрный цвет текста для типографии (CMYK 0/0/0/100)")
 
+        self.chapter_style_combo = QComboBox()
+        for ckey, clabel in CHAPTER_STYLES.items():
+            self.chapter_style_combo.addItem(clabel, ckey)
+
         self.toc_combo = QComboBox()
         self.toc_combo.addItem("Только главы (уровень 1)", 1)
         self.toc_combo.addItem("Главы + подзаголовки (уровень 1–2)", 2)
@@ -225,12 +230,14 @@ class TabBlockLayout(QWidget):
         rg.addWidget(self.chk_cols_lists, 4, 1)
         rg.addWidget(self.chk_pure_black, 5, 0, 1, 2)
 
-        rg.addWidget(QLabel("Глубина оглавления:"), 6, 0)
-        rg.addWidget(self.toc_combo, 6, 1)
-        rg.addWidget(QLabel("Номера страниц:"), 7, 0)
-        rg.addWidget(self.pnum_combo, 7, 1)
-        rg.addWidget(QLabel("Добивка страниц в конце:"), 8, 0)
-        rg.addWidget(self.pad_combo, 8, 1)
+        rg.addWidget(QLabel("Стиль оформления глав:"), 6, 0)
+        rg.addWidget(self.chapter_style_combo, 6, 1)
+        rg.addWidget(QLabel("Глубина оглавления:"), 7, 0)
+        rg.addWidget(self.toc_combo, 7, 1)
+        rg.addWidget(QLabel("Номера страниц:"), 8, 0)
+        rg.addWidget(self.pnum_combo, 8, 1)
+        rg.addWidget(QLabel("Добивка страниц в конце:"), 9, 0)
+        rg.addWidget(self.pad_combo, 9, 1)
 
         for chk in (
             self.chk_start_odd,
@@ -243,7 +250,7 @@ class TabBlockLayout(QWidget):
             self.chk_pure_black,
         ):
             chk.toggled.connect(self._on_any_change)
-        for cmb in (self.toc_combo, self.pnum_combo, self.pad_combo):
+        for cmb in (self.chapter_style_combo, self.toc_combo, self.pnum_combo, self.pad_combo):
             cmb.currentIndexChanged.connect(self._on_any_change)
 
         layout.addWidget(rules_group)
@@ -355,6 +362,9 @@ class TabBlockLayout(QWidget):
             self.chk_cols_lists.setChecked(s.auto_columns_lists)
             self.chk_pure_black.setChecked(s.pure_black_print)
 
+            cs_idx = self.chapter_style_combo.findData(s.chapter_style)
+            if cs_idx >= 0:
+                self.chapter_style_combo.setCurrentIndex(cs_idx)
             tidx = self.toc_combo.findData(s.toc_depth)
             if tidx >= 0:
                 self.toc_combo.setCurrentIndex(tidx)
@@ -472,6 +482,7 @@ class TabBlockLayout(QWidget):
         s.clean_artifacts = self.chk_clean.isChecked()
         s.auto_columns_lists = self.chk_cols_lists.isChecked()
         s.pure_black_print = self.chk_pure_black.isChecked()
+        s.chapter_style = self.chapter_style_combo.currentData() or "classic"
         s.toc_depth = int(self.toc_combo.currentData())
         s.page_number_position = self.pnum_combo.currentData()
         s.pad_multiple = int(self.pad_combo.currentData())
