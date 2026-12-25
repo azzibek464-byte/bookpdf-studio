@@ -281,10 +281,10 @@ DEFAULT_FONT_FALLBACK = [
 
 
 CHAPTER_STYLES = {
+    "editorial": "Эталон из гайда (ГЛАВА N + короткая линия слева)",
     "classic": "Классика с линейкой (по центру)",
     "dropcap": "Классика с буквицей (крупная заглавная буква)",
-    "minimal": "Современный минимализм (по левому краю)",
-    "magazine": "Нон-фикшн / журнальный (с номером главы и акцентом)",
+    "minimal": "Современный минимализм (линия во всю ширину)",
 }
 
 
@@ -295,19 +295,19 @@ class BlockSettings:
     page_height_mm: float = 210.0
 
     binding_preset: str = "kbs"
-    margin_inside_mm: float = 21.0
+    margin_inside_mm: float = 20.0
     margin_outside_mm: float = 14.0
     margin_top_mm: float = 18.0
     margin_bottom_mm: float = 18.0
 
-    font_family: str = "PT Serif"
-    font_size_pt: float = 10.0
-    line_leading_em: float = 0.72  # Typst par(leading: ...) ~ distance between lines
+    font_family: str = "Literata"
+    font_size_pt: float = 9.2
+    line_leading_em: float = 0.62  # Exact gold-standard A5 leading & spacing
     first_line_indent_cm: float = 0.65
-    chapter_style: str = "classic"  # classic | dropcap | minimal | magazine
+    chapter_style: str = "editorial"  # editorial | classic | dropcap | minimal
 
     start_chapters_odd: bool = True
-    toc_depth: int = 1  # 0 = no TOC, 1 = chapters only, 2 = chapters + subsections
+    toc_depth: int = 2  # 0 = no TOC, 1 = chapters only, 2 = chapters + subsections
     show_running_headers: bool = True
     page_number_position: Literal["outer", "center"] = "outer"
 
@@ -317,7 +317,7 @@ class BlockSettings:
     clean_artifacts: bool = True
     auto_columns_lists: bool = False
     pad_multiple: int = 4  # 0, 2, 4, 16
-    pure_black_print: bool = True  # Use luma(0) / pure K for print shops
+    pure_black_print: bool = True  # Use pure K for print shops
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -329,6 +329,12 @@ class BlockSettings:
 
 
 COVER_PALETTES = {
+    "plum_terracotta": {
+        "name": "Эталон: глубокий сливовый и терракот",
+        "bg": "#2B1D38",
+        "accent": "#C97343",
+        "text": "#F6F0E6",
+    },
     "navy_gold": {
         "name": "Классика: глубокий синий и золото",
         "bg": "#14213D",
@@ -359,12 +365,6 @@ COVER_PALETTES = {
         "accent": "#E07A5F",
         "text": "#F4F4F4",
     },
-    "warm_terracotta": {
-        "name": "Тёплый терракот и песок",
-        "bg": "#7C3626",
-        "accent": "#F3D5B5",
-        "text": "#FFF9F2",
-    },
 }
 
 
@@ -385,12 +385,12 @@ class CoverSettings:
     front_mode: Literal["vector", "image"] = "vector"
     image_path: str = ""
     image_has_text: bool = False
-    scrim_opacity: float = 0.35  # 0.0 .. 0.85
+    scrim_opacity: float = 0.50  # 0.0 .. 0.85
 
-    palette_id: str = "navy_gold"
-    bg_color_hex: str = "#14213D"
-    accent_color_hex: str = "#D4AF37"
-    text_color_hex: str = "#F8F5EE"
+    palette_id: str = "plum_terracotta"
+    bg_color_hex: str = "#2B1D38"
+    accent_color_hex: str = "#C97343"
+    text_color_hex: str = "#F6F0E6"
 
     back_annotation: str = ""
     back_quote: str = ""

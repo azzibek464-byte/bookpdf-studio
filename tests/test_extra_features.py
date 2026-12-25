@@ -63,8 +63,8 @@ def test_all_four_chapter_styles_compile_cleanly(tmp_path: Path):
         full = "\n".join(p.get_text() for p in pdf)
         pdf.close()
         assert "Первые шаги" in full
-        if style_key == "magazine":
-            assert "ГЛАВА01" in full.replace(" ", "")
+        if style_key == "editorial":
+            assert "ГЛАВА1" in full.replace(" ", "")
 
 
 def test_library_ad_cleaner():
@@ -168,7 +168,7 @@ def test_multi_file_book_merger_and_append(tmp_path: Path):
 
     res = compile_book_and_cover(
         merged,
-        BlockSettings(chapter_style="magazine", pad_multiple=4),
+        BlockSettings(chapter_style="editorial", pad_multiple=4),
         CoverSettings(),
         build_dir=tmp_path / "build_merged",
     )

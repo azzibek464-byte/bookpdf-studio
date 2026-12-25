@@ -9,21 +9,43 @@ from typing import Dict, List
 from core.model import BlockSettings, CoverSettings
 
 BUILTIN_BOOK_PRESETS: Dict[str, dict] = {
-    "classic_a5": {
-        "name": "Художественная классика (A5, PT Serif)",
-        "description": "Стандарт книжного магазина: A5, термоклей, главы с правой страницы, 10 pt.",
+    "editorial_a5": {
+        "name": "Эталон из гайда (A5, Literata/PT Serif, 9.2 pt)",
+        "description": "Точный стиль из VS Code гайда: A5, КБС 20 мм, 9.2 pt, интервал 0.62 em, ГЛАВА N слева.",
         "block": BlockSettings(
             paper_preset="A5",
             page_width_mm=148.0,
             page_height_mm=210.0,
             binding_preset="kbs",
-            margin_inside_mm=21.0,
+            margin_inside_mm=20.0,
+            margin_outside_mm=14.0,
+            margin_top_mm=18.0,
+            margin_bottom_mm=18.0,
+            font_family="Literata",
+            font_size_pt=9.2,
+            line_leading_em=0.62,
+            chapter_style="editorial",
+            start_chapters_odd=True,
+            toc_depth=2,
+            pad_multiple=4,
+        ).to_dict(),
+    },
+    "classic_a5": {
+        "name": "Художественная классика (A5, PT Serif, 10 pt)",
+        "description": "Классическая художественная книга: заголовки по центру, 10 pt.",
+        "block": BlockSettings(
+            paper_preset="A5",
+            page_width_mm=148.0,
+            page_height_mm=210.0,
+            binding_preset="kbs",
+            margin_inside_mm=20.0,
             margin_outside_mm=14.0,
             margin_top_mm=18.0,
             margin_bottom_mm=18.0,
             font_family="PT Serif",
             font_size_pt=10.0,
-            line_leading_em=0.72,
+            line_leading_em=0.68,
+            chapter_style="classic",
             start_chapters_odd=True,
             toc_depth=1,
             pad_multiple=4,

@@ -1,8 +1,13 @@
-"""Typst template, book block, cover spread, and trial-print PDF compiler."""
+"""Typst template, book block, cover spread, and trial-print PDF compiler.
+
+Matches the user's gold-standard VS Code / Typst editorial design (`template.typ` + `cover.typ`)
+while supporting all 10+ formats, 4 chapter styles, 7БЦ/КБС/spiral covers, notes padding,
+and page exclusions.
+"""
 
 from __future__ import annotations
 
-import os
+import re
 import shutil
 import tempfile
 from dataclasses import dataclass
@@ -33,10 +38,15 @@ from core.model import (
 from core.preflight import CoverGeometry, calculate_cover_geometry
 from core.typography import (
     apply_russian_typography,
-    deduplicate_bibliography_lines,
     escape_content,
     escape_str,
     is_artifact_line,
+)
+
+# Extracts chapter number + clean title from "Глава 1. Название", "1. Название", "Часть II: Название"
+_SPLIT_CHAPTER_NUM_RE = re.compile(
+    r"^(?:(?:глава|часть|раздел|урок|шаг|chapter|part)\s+)?(\d{1,3}|[IVXLCDM]{1,6})(?:\s*[.:\-–—]\s*|\s+)(.+)$",
+    flags=re.IGNORECASE,
 )
 
 
@@ -104,16 +114,20 @@ def _build_font_tuple_typst(primary: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Template generation (template.typ)
+# Template generation (template.typ) — Gold-standard VS Code editorial layout
 # ---------------------------------------------------------------------------
 
 def generate_template_typ() -> str:
-    """Return the reusable bookstore-grade Typst template (`template.typ`).
+    """Return the bookstore-grade Typst template (`template.typ`).
 
     IMPORTANT: All `#show` rules are declared strictly INSIDE `#let book(...) = { ... }`
     so Typst applies them when imported by `book.typ`.
     """
-    return r'''// BookPDF Studio — типографский шаблон книжной вёрстки (Typst)
+    return r'''// BookPDF Studio — эталонный шаблон книги для чтения и типографии (Typst)
+
+#let chap-title = state("chap-title", "")
+#let in-body = state("in-body", false)
+#let ch-style-state = state("ch-style", "editorial")
 
 #let recto-break(start-odd: true) = {
   if start-odd {
@@ -124,21 +138,81 @@ def generate_template_typ() -> str:
   }
 }
 
-#let ch-num-state = state("book-ch-num", 0)
-#let ch-is-front = state("book-ch-front", false)
-
-#let chapter(title, start-odd: true, body) = {
+#let chapter(num, title, start-odd: true, body) = {
   recto-break(start-odd: start-odd)
-  ch-is-front.update(false)
-  ch-num-state.update(n => n + 1)
-  heading(level: 1, title)
+  in-body.update(true)
+  chap-title.update(if num != "" { "Глава " + num + ". " + title } else { title })
+  context {
+    let st = ch-style-state.get()
+    if st == "classic" or st == "dropcap" {
+      block(above: 16mm, below: 9mm, width: 100%, sticky: true)[
+        #set par(justify: false, first-line-indent: 0pt)
+        #align(center)[
+          #if num != "" [
+            #text(size: 9pt, tracking: 0.14em, fill: luma(100))[ГЛАВА #num]
+            #v(2.5mm)
+          ]
+          #heading(level: 1, outlined: true, bookmarked: true)[#(if num != "" { num + ". " + title } else { title })]
+          #v(3mm)
+          #line(length: 22mm, stroke: 0.6pt + luma(110))
+        ]
+      ]
+    } else if st == "minimal" {
+      block(above: 12mm, below: 7mm, width: 100%, sticky: true)[
+        #set par(justify: false, first-line-indent: 0pt)
+        #heading(level: 1, outlined: true, bookmarked: true)[#(if num != "" { num + ". " + title } else { title })]
+        #v(2.5mm)
+        #line(length: 100%, stroke: 0.45pt + luma(170))
+      ]
+    } else {
+      // "editorial" — точный эталон из VS Code гайда
+      block(above: 14mm, below: 8mm, sticky: true)[
+        #set par(justify: false, first-line-indent: 0pt)
+        #if num != "" [
+          #text(size: 9.5pt, tracking: 0.14em, fill: luma(100))[ГЛАВА #num]
+          #v(2.5mm)
+        ]
+        #heading(level: 1, outlined: true, bookmarked: true)[#(if num != "" { num + ". " + title } else { title })]
+        #v(2.5mm)
+        #line(length: 22mm, stroke: 0.8pt + black)
+      ]
+    }
+  }
   body
 }
 
 #let frontsec(title, start-odd: true, body) = {
   recto-break(start-odd: start-odd)
-  ch-is-front.update(true)
-  heading(level: 1, title)
+  in-body.update(true)
+  chap-title.update(title)
+  context {
+    let st = ch-style-state.get()
+    if st == "classic" or st == "dropcap" {
+      block(above: 14mm, below: 8mm, width: 100%, sticky: true)[
+        #set par(justify: false, first-line-indent: 0pt)
+        #align(center)[
+          #heading(level: 1, outlined: true, bookmarked: true)[#title]
+          #v(3mm)
+          #line(length: 20mm, stroke: 0.6pt + luma(110))
+        ]
+      ]
+    } else if st == "minimal" {
+      block(above: 12mm, below: 6mm, width: 100%, sticky: true)[
+        #set par(justify: false, first-line-indent: 0pt)
+        #heading(level: 1, outlined: true, bookmarked: true)[#title]
+        #v(2.5mm)
+        #line(length: 100%, stroke: 0.45pt + luma(170))
+      ]
+    } else {
+      // "editorial" — точный эталон из VS Code гайда
+      block(above: 12mm, below: 6mm, sticky: true)[
+        #set par(justify: false, first-line-indent: 0pt)
+        #heading(level: 1, outlined: true, bookmarked: true)[#title]
+        #v(2mm)
+        #line(length: 20mm, stroke: 0.6pt + luma(90))
+      ]
+    }
+  }
   body
 }
 
@@ -146,82 +220,103 @@ def generate_template_typ() -> str:
   par(first-line-indent: 0pt)[#box(inset: (right: 1.5pt))[#text(size: 2.35em, weight: "bold")[#lead]]#rest]
 }
 
-#let epigraph(author: "", body) = {
-  v(0.35em)
-  align(right)[
-    #block(width: 72%, breakable: false)[
-      #set align(left)
-      #set par(first-line-indent: 0pt, justify: false, leading: 0.62em)
-      #set text(size: 0.9em, style: "italic")
-      #body
-      #if author != "" [
-        #v(0.35em)
-        #align(right)[#text(style: "normal", weight: "medium")[#author]]
-      ]
-    ]
+// --- Спецблоки (точные пропорции из эталонного шаблона) ---
+#let epigraph(author: "", body) = block(
+  inset: (left: 16mm, top: 2mm, bottom: 2mm),
+  above: 1mm,
+  below: 5mm,
+  breakable: false,
+)[
+  #set text(size: 8.6pt, style: "italic", fill: luma(50))
+  #set par(first-line-indent: 0pt, leading: 0.58em, justify: false)
+  #body
+  #if author != "" [
+    #v(0.35em)
+    #align(right)[#text(style: "normal", weight: "medium")[— #author]]
   ]
-  v(0.95em)
-}
+]
 
-#let book-cite(author: "", body) = {
-  v(0.45em)
-  pad(left: 1.0em, right: 0.5em)[
-    #block(
-      stroke: (left: 1pt + luma(140)),
-      inset: (left: 0.8em, top: 0.2em, bottom: 0.2em),
-      breakable: true,
-    )[
-      #set par(first-line-indent: 0pt, leading: 0.64em)
-      #set text(size: 0.93em)
-      #body
-      #if author != "" [
-        #v(0.3em)
-        #align(right)[#text(size: 0.9em, style: "italic")[— #author]]
-      ]
-    ]
+#let book-cite(author: "", body) = block(
+  inset: (left: 6mm, right: 3mm, top: 2mm, bottom: 2mm),
+  above: 3mm,
+  below: 3mm,
+  stroke: (left: 1.2pt + luma(180)),
+  breakable: true,
+)[
+  #set text(size: 8.7pt)
+  #set par(first-line-indent: 0pt, leading: 0.58em)
+  #body
+  #if author != "" [
+    #v(0.3em)
+    #align(right)[#text(size: 8.2pt, style: "italic", fill: luma(70))[— #author]]
   ]
-  v(0.55em)
-}
+]
 
-#let poem(title: "", author: "", body) = {
-  v(0.55em)
-  pad(left: 1.8em, right: 0.8em)[
-    #block(breakable: true)[
-      #set par(first-line-indent: 0pt, justify: false, leading: 0.62em)
-      #if title != "" [
-        #text(weight: "bold", size: 0.96em)[#title]
-        #v(0.35em)
-      ]
-      #body
-      #if author != "" [
-        #v(0.35em)
-        #align(right)[#text(style: "italic", size: 0.9em)[#author]]
-      ]
-    ]
+#let poem(title: "", author: "", body) = block(
+  inset: (left: 10mm, top: 2mm, bottom: 2mm),
+  above: 4mm,
+  below: 4mm,
+  breakable: true,
+)[
+  #set text(size: 8.8pt, style: "italic")
+  #set par(justify: false, first-line-indent: 0pt, leading: 0.6em)
+  #if title != "" [
+    #text(style: "normal", weight: "bold")[#title]
+    #v(0.35em)
   ]
-  v(0.65em)
-}
+  #body
+  #if author != "" [
+    #v(0.45em)
+    #text(style: "normal", size: 8.4pt, weight: "medium")[#author]
+  ]
+]
 
-#let scene-sep(sym: "* * *") = {
-  v(0.85em, weak: true)
-  align(center)[#text(tracking: 0.25em, size: 0.95em)[#sym]]
-  v(0.85em, weak: true)
-}
+#let bitem(body) = block(above: 0.22em, below: 0.22em)[
+  #set par(first-line-indent: 0pt, hanging-indent: 0.42cm, leading: 0.55em, justify: true)
+  • #body
+]
+
+#let label-block(body) = block(above: 0.85em, below: 0.28em, sticky: true)[
+  #set par(first-line-indent: 0pt, justify: false)
+  #set text(weight: "bold")
+  #body
+]
+
+#let word-cols(cols: 3, words) = block(
+  inset: (x: 2mm, top: 2.5mm, bottom: 3mm),
+  above: 1.5mm,
+  below: 2.5mm,
+  width: 100%,
+)[
+  #set text(size: 8.1pt)
+  #set par(justify: false, first-line-indent: 0pt, leading: 0.5em)
+  #columns(cols, gutter: 9pt)[#words.join([\ ])]
+]
+
+#let scene-sep(mark: "* * *") = align(center)[
+  #v(1.5mm)
+  #if mark == "* * *" or mark == "***" [
+    #text(size: 9pt, fill: luma(120), tracking: 0.4em)[#sym.ast #sym.ast #sym.ast]
+  ] else [
+    #text(size: 9pt, fill: luma(120), tracking: 0.25em)[#mark]
+  ]
+  #v(1.5mm)
+]
 
 #let book-image(path, caption: "", max-height: 110mm) = {
-  v(0.65em, weak: true)
+  v(0.55em, weak: true)
   align(center)[
     #block(breakable: false)[
-      #image(path, width: 92%, height: max-height, fit: "contain")
+      #image(path, width: 85%, height: max-height, fit: "contain")
       #if caption != "" [
-        #v(0.35em)
+        #v(0.3em)
         #block(sticky: true)[
-          #text(size: 0.85em, style: "italic", fill: luma(60))[#caption]
+          #text(size: 8.2pt, style: "italic", fill: luma(70))[#caption]
         ]
       ]
     ]
   ]
-  v(0.75em, weak: true)
+  v(0.65em, weak: true)
 }
 
 #let bib-section(body) = {
@@ -229,10 +324,10 @@ def generate_template_typ() -> str:
     justify: false,
     first-line-indent: 0pt,
     hanging-indent: 0.6cm,
-    leading: 0.62em,
-    spacing: 0.45em,
+    leading: 0.58em,
+    spacing: 0.42em,
   )
-  set text(size: 0.92em)
+  set text(size: 8.6pt)
   body
 }
 
@@ -241,7 +336,7 @@ def generate_template_typ() -> str:
   set block(spacing: 0pt)
   v(0.5cm)
   align(center)[
-    #text(size: 10.5pt, weight: "semibold", tracking: 0.1em, fill: luma(60))[ДЛЯ ЗАМЕТОК]
+    #text(size: 10pt, weight: "semibold", tracking: 0.1em, fill: luma(70))[ДЛЯ ЗАМЕТОК]
   ]
   v(0.5cm)
   layout(avail => {
@@ -289,16 +384,16 @@ def generate_template_typ() -> str:
   copyright-text: "",
   page-width: 148mm,
   page-height: 210mm,
-  margin-inside: 21mm,
+  margin-inside: 20mm,
   margin-outside: 14mm,
   margin-top: 18mm,
   margin-bottom: 18mm,
-  body-font: ("PT Serif", "EB Garamond", "Georgia", "Liberation Serif"),
-  font-size: 10pt,
-  line-leading: 0.72em,
+  body-font: ("Literata", "PT Serif", "EB Garamond", "Georgia", "Liberation Serif", "Times New Roman"),
+  font-size: 9.2pt,
+  line-leading: 0.62em,
   first-line-indent: 0.65cm,
-  chapter-style: "classic",
-  toc-depth: 1,
+  chapter-style: "editorial",
+  toc-depth: 2,
   show-headers: true,
   page-num-pos: "outer",
   text-fill: luma(0),
@@ -309,12 +404,16 @@ def generate_template_typ() -> str:
     author: if author != "" { (author,) } else { () },
   )
 
+  ch-style-state.update(chapter-style)
+
+  // --- Типографика русского текста ---
   set text(
     font: body-font,
     size: font-size,
     lang: "ru",
     region: "RU",
     hyphenate: true,
+    fallback: true,
     fill: text-fill,
   )
 
@@ -322,117 +421,53 @@ def generate_template_typ() -> str:
     justify: true,
     first-line-indent: first-line-indent,
     leading: line-leading,
-    spacing: 0.52em,
+    spacing: line-leading,
   )
 
-  // Footnote typography
+  // --- Сноски внизу страницы ---
   set footnote.entry(
-    separator: line(length: 32%, stroke: 0.45pt + luma(110)),
-    indent: 0.6em,
-    gap: 0.4em,
+    separator: line(length: 30%, stroke: 0.4pt + luma(120)),
+    indent: 0pt,
+    gap: 0.45em,
   )
-  show footnote.entry: set text(size: 0.83em)
-  show footnote.entry: set par(leading: 0.58em, justify: true)
+  show footnote.entry: set text(size: 7.8pt)
+  show footnote.entry: set par(leading: 0.55em, first-line-indent: 0pt)
 
-  // All heading #show rules strictly INSIDE #let book(...)
+  // --- Все #show правила заголовков строго ВНУТРИ book() ---
   show heading: set block(sticky: true)
 
-  show heading.where(level: 1): it => {
-    set par(first-line-indent: 0pt, justify: false)
-    if chapter-style == "minimal" {
-      v(1.25cm, weak: false)
-      block(sticky: true, width: 100%)[
-        #text(size: 1.48em, weight: "bold", tracking: 0.01em)[#it.body]
-        #v(0.35em)
-        #line(length: 100%, stroke: 0.45pt + luma(170))
-      ]
-      v(0.75cm, weak: false)
-    } else if chapter-style == "magazine" {
-      v(1.15cm, weak: false)
-      block(sticky: true, width: 100%)[
-        #context {
-          let is-fr = ch-is-front.get()
-          let num = ch-num-state.get()
-          if not is-fr and num > 0 [
-            #let num-str = if num < 10 { "0" + str(num) } else { str(num) }
-            #text(size: 0.78em, weight: "semibold", tracking: 0.16em, fill: luma(95))[#("ГЛАВА " + num-str)]
-            #v(0.25em)
-          ]
-        }
-        #text(size: 1.52em, weight: "bold", tracking: 0.01em)[#it.body]
-        #v(0.45em)
-        #line(length: 2.0cm, stroke: 1.5pt + luma(45))
-      ]
-      v(0.8cm, weak: false)
-    } else {
-      v(1.6cm, weak: false)
-      align(center)[
-        #block(sticky: true)[
-          #text(size: 1.42em, weight: "bold", tracking: 0.02em)[#it.body]
-          #v(0.45em)
-          #line(length: 2.2cm, stroke: 0.55pt + luma(130))
-        ]
-      ]
-      v(0.9cm, weak: false)
-    }
-  }
+  show heading.where(level: 1): it => text(size: 15.5pt, weight: "bold", hyphenate: false)[#it.body]
 
-  show heading.where(level: 2): it => {
-    set par(first-line-indent: 0pt, justify: false)
-    v(1.15em, weak: true)
-    block(sticky: true)[
-      #text(size: 1.15em, weight: "bold")[#it.body]
-    ]
-    v(0.55em, weak: true)
-  }
+  show heading.where(level: 2): it => block(above: 1.5em, below: 0.65em, sticky: true)[
+    #set text(size: 11.2pt, weight: "bold", hyphenate: false)
+    #set par(justify: false, first-line-indent: 0pt)
+    #it.body
+  ]
 
-  show heading.where(level: 3): it => {
-    set par(first-line-indent: 0pt, justify: false)
-    v(0.85em, weak: true)
-    block(sticky: true)[
-      #text(size: 1.02em, weight: "semibold", style: "italic")[#it.body]
-    ]
-    v(0.4em, weak: true)
-  }
+  show heading.where(level: 3): it => block(above: 1.2em, below: 0.45em, sticky: true)[
+    #set text(size: 10pt, weight: "bold", style: "italic", hyphenate: false)
+    #set par(justify: false, first-line-indent: 0pt)
+    #it.body
+  ]
 
-  // Table styling
+  // Таблицы и списки
   set table(
     stroke: 0.45pt + luma(150),
     inset: (x: 6pt, y: 4.5pt),
   )
-  show table: set text(size: 0.9em)
+  show table: set text(size: 8.6pt)
   show table: set par(first-line-indent: 0pt, justify: false)
+  set enum(indent: 0.7em, body-indent: 0.45em)
 
-  // List styling
-  set list(indent: 0.8em, body-indent: 0.5em, marker: [—])
-  set enum(indent: 0.8em, body-indent: 0.5em)
-
-  // Outline styling
+  // --- Оглавление (как в эталоне) ---
   show outline.entry.where(level: 1): it => {
-    v(0.35em, weak: true)
-    link(
-      it.element.location(),
-      it.indented(it.prefix(), [
-        #text(weight: "medium")[#it.body()]
-        #box(width: 1fr, repeat([.], gap: 0.35em))
-        #text(weight: "medium")[#it.page()]
-      ]),
-    )
-  }
-
-  show outline.entry.where(level: 2): it => {
-    link(
-      it.element.location(),
-      it.indented(it.prefix(), [
-        #text(size: 0.92em, fill: luma(50))[#it.body()]
-        #box(width: 1fr, repeat([.], gap: 0.35em))
-        #text(size: 0.92em, fill: luma(50))[#it.page()]
-      ]),
-    )
+    v(0.45em, weak: true)
+    strong(it)
   }
 
   let even-header-label = if author != "" { author + ". " + title } else { title }
 
+  // --- Параметры страницы и зеркальные поля ---
   set page(
     width: page-width,
     height: page-height,
@@ -443,196 +478,118 @@ def generate_template_typ() -> str:
       top: margin-top,
       bottom: margin-bottom,
     ),
-    header-ascent: 26%,
-    footer-descent: 30%,
     header: context {
-      if not show-headers { return none }
+      if not show-headers { return }
       let p = here().page()
-      if p <= 2 { return none }
-
-      // Blank verso page before odd-starting chapter: 100% clean
-      let is-blank-verso = calc.even(p) and query(<recto-end>).any(m => m.location().page() == p - 1)
-      if is-blank-verso { return none }
-
-      // Hide on TOC pages
-      let toc-s = query(<toc-start>)
-      let toc-e = query(<toc-end>)
-      if toc-s.len() > 0 and toc-e.len() > 0 {
-        if p >= toc-s.first().location().page() and p <= toc-e.last().location().page() {
-          return none
-        }
-      }
-
-      // Hide on Notes pages
+      if not in-body.get() { return }
+      // Чистые пустые обороты перед главами (без линии колонтитула и номера!)
+      let is-blank = calc.even(p) and query(<recto-end>).any(m => m.location().page() == p - 1)
+      if is-blank { return }
+      // Без колонтитула на страницах заметок
       let notes-m = query(<notes-start>)
-      if notes-m.len() > 0 and p >= notes-m.first().location().page() {
-        return none
-      }
+      if notes-m.len() > 0 and p >= notes-m.first().location().page() { return }
+      // Без колонтитула на первых страницах глав
+      let starts-here = query(heading.where(level: 1)).any(h => h.location().page() == p)
+      if starts-here { return }
 
-      // Hide on first page of any chapter (level 1 heading)
-      let starts-chapter = query(heading.where(level: 1)).any(h => h.location().page() == p)
-      if starts-chapter { return none }
-
-      set text(size: 0.78em, style: "italic", fill: luma(85))
+      set text(size: 7.5pt, fill: luma(95), style: "italic")
       if calc.even(p) {
-        block(width: 100%)[
-          #align(left)[#even-header-label]
-          #v(-0.55em)
-          #line(length: 100%, stroke: 0.3pt + luma(180))
-        ]
+        align(left)[#even-header-label]
       } else {
-        let prev-chapters = query(heading.where(level: 1)).filter(h => h.location().page() <= p)
-        let cur-title = if prev-chapters.len() > 0 { prev-chapters.last().body } else { title }
-        block(width: 100%)[
-          #align(right)[#cur-title]
-          #v(-0.55em)
-          #line(length: 100%, stroke: 0.3pt + luma(180))
-        ]
+        align(right)[#chap-title.get()]
       }
+      v(-0.6em)
+      line(length: 100%, stroke: 0.3pt + luma(190))
     },
     footer: context {
       let p = here().page()
-      if p <= 2 { return none }
+      if not in-body.get() { return }
+      let is-blank = calc.even(p) and query(<recto-end>).any(m => m.location().page() == p - 1)
+      if is-blank { return }
 
-      let is-blank-verso = calc.even(p) and query(<recto-end>).any(m => m.location().page() == p - 1)
-      if is-blank-verso { return none }
-
-      set text(size: 0.85em, fill: luma(50))
-      let p-align = if page-num-pos == "center" {
-        center
+      set text(size: 8.5pt, fill: luma(60))
+      if page-num-pos == "center" {
+        align(center)[#p]
       } else if calc.even(p) {
-        left
+        align(left)[#p]
       } else {
-        right
+        align(right)[#p]
       }
-      align(p-align)[#str(p)]
     },
   )
 
-  // =========================================================================
-  // Page 1: Title page (Титульный лист)
-  // =========================================================================
-  {
-    set par(first-line-indent: 0pt, justify: false)
-    v(1.4cm)
-    if author != "" [
-      #align(center)[
-        #text(size: 1.25em, tracking: 0.08em, weight: "regular")[#upper(author)]
-      ]
-    ]
-    v(1fr)
-    align(center)[
-      #text(size: 2.15em, weight: "bold", tracking: 0.02em)[#title]
-      #if subtitle != "" [
-        #v(0.55em)
-        #text(size: 1.12em, style: "italic", fill: luma(55))[#subtitle]
-      ]
-      #v(0.95em)
-      #line(length: 3.2cm, stroke: 0.7pt + luma(110))
-      #if translator != "" [
-        #v(0.85em)
-        #text(size: 0.92em, fill: luma(70))[Перевод: #translator]
-      ]
-    ]
-    v(1.4fr)
-    align(center)[
-      #text(size: 0.92em, fill: luma(50))[
-        #if publisher != "" [
-          #publisher
-          #linebreak()
-        ]
-        #if city != "" and year != "" [
-          #(city + ", " + year)
-        ] else if city != "" [
-          #city
-        ] else if year != "" [
-          #year
-        ]
-      ]
-    ]
-    v(0.6cm)
-  }
-
-  // =========================================================================
-  // Page 2: Title Verso (Оборот титула)
-  // =========================================================================
-  pagebreak()
-  {
-    set par(first-line-indent: 0pt, justify: false, leading: 0.62em)
-    set text(size: 0.82em, fill: luma(35))
-
-    if udc != "" or bbk != "" [
-      #block[
-        #if udc != "" [УДК #udc #linebreak()]
-        #if bbk != "" [ББК #bbk]
-      ]
-      #v(0.8em)
-    ]
-
-    block[
+  // --- Титульный лист (стр. 1) ---
+  page(margin: (inside: 18mm, outside: 18mm, top: 25mm, bottom: 20mm))[
+    #set par(first-line-indent: 0pt, justify: false)
+    #align(center)[
+      #v(22mm)
       #if author != "" [
-        #text(weight: "bold")[#author]
-        #linebreak()
+        #text(size: 13.5pt, tracking: 0.08em)[#upper(author)]
+        #v(10mm)
       ]
-      #text(weight: "semibold")[#title]#if subtitle != "" [ — #subtitle]#if translator != "" [ \/ пер. #translator]#if city != "" or publisher != "" or year != "" {
-        let pub-parts = ()
-        if city != "" { pub-parts.push(city) }
-        if publisher != "" { pub-parts.push(publisher) }
-        if year != "" { pub-parts.push(year) }
-        ". — " + pub-parts.join(", ") + "."
-      }
+      #text(size: 21pt, weight: "bold", hyphenate: false)[#title]
+      #if subtitle != "" [
+        #v(6mm)
+        #line(length: 28mm, stroke: 0.7pt + luma(60))
+        #v(5mm)
+        #text(size: 9.5pt, style: "italic", fill: luma(80))[#subtitle]
+      ]
+      #if translator != "" [
+        #v(7mm)
+        #text(size: 8.8pt, fill: luma(80))[Перевод: #translator]
+      ]
+      #v(1fr)
+      #text(size: 9pt)[
+        #if publisher != "" [#publisher \ ]
+        #if city != "" and year != "" [#(city + ", " + year)] else if city != "" [#city] else if year != "" [#year]
+      ]
+      #v(8mm)
     ]
+  ]
 
-    if annotation != "" [
-      #v(1.1em)
-      #pad(left: 0.6cm, right: 0.4cm)[
-        #set par(justify: true, leading: 0.6em)
-        #annotation
+  // --- Оборот титула (стр. 2) ---
+  page(margin: (inside: margin-inside, outside: margin-outside, top: margin-top, bottom: margin-bottom))[
+    #set text(size: 8.2pt)
+    #set par(first-line-indent: 0pt, leading: 0.58em, justify: false)
+    #if udc != "" or bbk != "" [
+      #if udc != "" [УДК #udc \ ]
+      #if bbk != "" [ББК #bbk \ ]
+      #v(3mm)
+    ]
+    #if publisher != "" [*#publisher* \ ]
+    #if isbn != "" [*ISBN #isbn* \ ]
+    #if translator != "" [Перевод: #translator \ ]
+    #if annotation != "" [
+      #v(6mm)
+      #line(length: 100%, stroke: 0.4pt + luma(160))
+      #v(4mm)
+      #block[#set par(justify: true); #annotation]
+    ]
+    #v(1fr)
+    #if copyright-text != "" [
+      #text(size: 7.5pt, fill: luma(90))[#copyright-text]
+    ] else [
+      #text(size: 7.5pt, fill: luma(90))[
+        #(if author != "" { author + ". " + title } else { title })#if year != "" [ — #year]
       ]
     ]
+  ]
 
-    v(1fr)
-    if isbn != "" [
-      #text(weight: "semibold")[ISBN #isbn]
-      #v(0.45em)
-    ]
-    if copyright-text != "" [
-      #copyright-text
-    ] else if author != "" or year != "" [
-      #let c-parts = ()
-      #if author != "" { c-parts.push(author) }
-      #if year != "" { c-parts.push(year) }
-      © #c-parts.join(", ")
-    ]
-  }
-
-  // =========================================================================
-  // Page 3+: Automatic Table of Contents (Содержание)
-  // =========================================================================
+  // --- Содержание (начинается справа, стр. 3, без колонтитула и номера страницы) ---
   if toc-depth > 0 {
-    pagebreak()
-    [#metadata(none) <toc-start>]
+    pagebreak(weak: true, to: "odd")
+    block(above: 8mm, below: 6mm)[
+      #set par(first-line-indent: 0pt, justify: false)
+      #text(size: 16pt, weight: "bold")[Содержание]
+    ]
+    v(3mm)
     {
-      set par(first-line-indent: 0pt, justify: false)
-      v(1.0cm)
-      align(center)[
-        #text(size: 1.38em, weight: "bold", tracking: 0.03em)[Содержание]
-        #v(0.4em)
-        #line(length: 2.2cm, stroke: 0.55pt + luma(130))
-      ]
-      v(0.8cm)
-      outline(
-        title: none,
-        depth: toc-depth,
-        indent: 1.2em,
-      )
+      set text(size: 8.6pt)
+      set par(leading: 0.52em, first-line-indent: 0pt)
+      outline(title: none, indent: 1.2em, depth: toc-depth)
     }
-    [#metadata(none) <toc-end>]
   }
 
-  // =========================================================================
-  // Main book body
-  // =========================================================================
   body
 }
 '''
@@ -663,7 +620,6 @@ class _AssetCollector:
 
         ext = src.suffix.lower() or ".png"
         if ext == ".webp":
-            # Convert WebP to PNG via Pillow so Typst never chokes on uncommon formats
             try:
                 from PIL import Image
 
@@ -720,7 +676,6 @@ def _render_runs(runs: List[InlineRun], settings: BlockSettings) -> str:
             parts.append(f'#raw("{escape_str(r.text)}")')
             continue
 
-        # Preserve explicit linebreaks inside a run
         if "\n" in r.text:
             segs = r.text.split("\n")
             rendered = " \\\n".join(
@@ -730,7 +685,6 @@ def _render_runs(runs: List[InlineRun], settings: BlockSettings) -> str:
         else:
             rendered = _render_text_node(r.text, settings, is_line_start=(idx == 0))
 
-        # Wrap with explicit function calls (#emph[...], #strong[...]) for safe nesting
         if r.italic:
             rendered = f"#emph[{rendered}]"
         if r.bold:
@@ -773,7 +727,7 @@ def _render_block(
         if not content:
             return ""
         if block.align == "center":
-            return f"#align(center)[#block(sticky: true)[{content}]]\n"
+            return f"#label-block[{content}]\n"
         if block.align == "right":
             return f"#align(right)[{content}]\n"
         if block.no_indent and not is_bibliography:
@@ -827,21 +781,28 @@ def _render_block(
         if not block.items:
             return ""
         cols = _should_render_list_as_columns(block, settings)
+        if cols > 1:
+            word_items = [
+                f"[{_render_runs(item_runs, settings).strip()}]"
+                for item_runs in block.items
+                if _render_runs(item_runs, settings).strip()
+            ]
+            if not word_items:
+                return ""
+            return f"#word-cols(cols: {cols}, (" + ", ".join(word_items) + "))\n"
+
         lines = []
-        for idx, item_runs in enumerate(block.items, start=1):
+        for item_runs in block.items:
             item_s = _render_runs(item_runs, settings).strip()
             if not item_s:
                 continue
             if block.ordered:
                 lines.append(f"+ {item_s}")
             else:
-                lines.append(f"- {item_s}")
+                lines.append(f"#bitem[{item_s}]")
         if not lines:
             return ""
-        list_body = "\n".join(lines)
-        if cols > 1:
-            return f"#columns({cols}, gutter: 1.2em)[\n{list_body}\n]\n"
-        return list_body + "\n"
+        return "\n".join(lines) + "\n"
 
     if isinstance(block, TableBlock):
         num_cols = max(
@@ -875,7 +836,7 @@ def _render_block(
         return f'#book-image("{escape_str(rel)}", caption: "{cap}", max-height: {max_h}mm)\n'
 
     if isinstance(block, Separator):
-        return f'#scene-sep(sym: "{escape_str(block.symbol or "* * *")}")\n'
+        return f'#scene-sep(mark: "{escape_str(block.symbol or "* * *")}")\n'
 
     return ""
 
@@ -921,14 +882,24 @@ def _render_dropcap_paragraph(para: Paragraph, settings: BlockSettings) -> Optio
     return f"#dropcap-para([{lead_char}])[{rest_rendered}]\n"
 
 
-def _render_chapter(ch: Chapter, settings: BlockSettings, assets: _AssetCollector) -> str:
-    title_rendered = _render_text_node(ch.title.strip() or "Глава", settings, is_line_start=True)
-    fn_name = "frontsec" if ch.kind in ("front", "back") else "chapter"
+def _split_chapter_number(raw_title: str) -> Tuple[str, str]:
+    """Extract (num, clean_title) from headings like 'Глава 1. Начало' or '1. Начало'."""
+    s = raw_title.strip()
+    m = _SPLIT_CHAPTER_NUM_RE.match(s)
+    if m:
+        num = m.group(1).strip()
+        rest = m.group(2).strip()
+        if rest:
+            return num, rest
+    return "", s
+
+
+def _render_chapter(ch: Chapter, settings: BlockSettings, assets: _AssetCollector, auto_num: int = 0) -> str:
+    raw_title = ch.title.strip() or "Глава"
     start_odd_str = "true" if settings.start_chapters_odd else "false"
 
     blocks_to_render = ch.blocks
     if ch.is_bibliography and settings.clean_artifacts:
-        # Deduplicate identical bibliographic entries
         kept_blocks: List[Block] = []
         seen_keys = set()
         for b in ch.blocks:
@@ -966,7 +937,21 @@ def _render_chapter(ch: Chapter, settings: BlockSettings, assets: _AssetCollecto
     if ch.is_bibliography:
         inner = f"#bib-section[\n{inner}\n]"
 
-    return f"#{fn_name}([{title_rendered}], start-odd: {start_odd_str})[\n{inner}\n]\n"
+    if ch.kind in ("front", "back"):
+        t_esc = escape_str(
+            apply_russian_typography(raw_title, smart_quotes=settings.smart_quotes, is_line_start=False)
+            if settings.russian_typography
+            else raw_title
+        )
+        return f'#frontsec("{t_esc}", start-odd: {start_odd_str})[\n{inner}\n]\n'
+
+    num, clean_t = _split_chapter_number(raw_title)
+    if not num and settings.chapter_style == "editorial" and auto_num > 0:
+        num = str(auto_num)
+    if settings.russian_typography and clean_t:
+        clean_t = apply_russian_typography(clean_t, smart_quotes=settings.smart_quotes, is_line_start=False)
+
+    return f'#chapter("{escape_str(num)}", "{escape_str(clean_t)}", start-odd: {start_odd_str})[\n{inner}\n]\n'
 
 
 def generate_book_typ(
@@ -1010,7 +995,7 @@ def generate_book_typ(
   font-size: {settings.font_size_pt:.2f}pt,
   line-leading: {settings.line_leading_em:.2f}em,
   first-line-indent: {settings.first_line_indent_cm:.2f}cm,
-  chapter-style: "{escape_str(settings.chapter_style or 'classic')}",
+  chapter-style: "{escape_str(settings.chapter_style or 'editorial')}",
   toc-depth: {int(settings.toc_depth)},
   show-headers: {"true" if settings.show_running_headers else "false"},
   page-num-pos: "{escape_str(settings.page_number_position)}",
@@ -1019,15 +1004,20 @@ def generate_book_typ(
 '''
 
     chapters_typ = []
+    ch_seq = 0
     for ch in doc.enabled_chapters:
-        chapters_typ.append(_render_chapter(ch, settings, assets))
+        if ch.kind == "chapter":
+            ch_seq += 1
+            chapters_typ.append(_render_chapter(ch, settings, assets, auto_num=ch_seq))
+        else:
+            chapters_typ.append(_render_chapter(ch, settings, assets, auto_num=0))
 
     pad_typ = f"\n#pad-notes(mult: {int(settings.pad_multiple)})\n" if settings.pad_multiple > 1 else ""
     return header + "\n" + "\n".join(chapters_typ) + pad_typ
 
 
 # ---------------------------------------------------------------------------
-# Cover generation (cover.typ)
+# Cover generation (cover.typ) — Flush #grid spread matching VS Code gold standard
 # ---------------------------------------------------------------------------
 
 def generate_cover_typ(
@@ -1041,18 +1031,15 @@ def generate_cover_typ(
     m = doc.meta
     font_tuple = _build_font_tuple_typst(block_settings.font_family)
 
-    title_esc = escape_str(m.title.strip() or "Без названия")
-    subtitle_esc = escape_str(m.subtitle.strip())
-    author_esc = escape_str(m.author.strip())
-    publisher_esc = escape_str(m.publisher.strip())
-    year_esc = escape_str(m.year.strip())
+    title_str = m.title.strip() or "Без названия"
+    subtitle_str = m.subtitle.strip()
+    author_str = m.author.strip()
     isbn_esc = escape_str(m.isbn.strip())
 
-    bg = escape_str(cover_settings.bg_color_hex or "#14213D")
-    accent = escape_str(cover_settings.accent_color_hex or "#D4AF37")
-    fg = escape_str(cover_settings.text_color_hex or "#F8F5EE")
+    bg = escape_str(cover_settings.bg_color_hex or "#2B1D38")
+    accent = escape_str(cover_settings.accent_color_hex or "#C97343")
+    fg = escape_str(cover_settings.text_color_hex or "#F6F0E6")
 
-    # Register cover image if in image mode
     front_img_rel = ""
     if cover_settings.front_mode == "image" and cover_settings.image_path:
         front_img_rel = assets.register(cover_settings.image_path, prefix="cover_front") or ""
@@ -1077,69 +1064,41 @@ def generate_cover_typ(
     bullets_typ = "\n".join(f"- {escape_content(ln)}" for ln in bullets_lines)
 
     spine_angle = "-90deg" if cover_settings.spine_direction == "-90" else "90deg"
-    scrim_pct = int(round(max(0.0, min(0.85, cover_settings.scrim_opacity)) * 100))
+    # transparentize(X%) means X% transparent; opacity = 1 - X%
+    scrim_transp = int(round((1.0 - max(0.0, min(0.85, cover_settings.scrim_opacity))) * 100))
 
-    # Build reusable front & back panel Typst functions
-    common_header = f'''// BookPDF Studio — макет обложки для типографии ({geom.formula_text})
-#set document(title: "{title_esc} — Обложка")
+    common_header = f'''// BookPDF Studio — эталонная обложка для типографии ({geom.formula_text})
+#set document(title: "{escape_str(title_str)} — Обложка")
 #set text(font: {font_tuple}, lang: "ru", region: "RU", fill: rgb("{fg}"))
 
-#let bg-color = rgb("{bg}")
-#let accent-color = rgb("{accent}")
-#let fg-color = rgb("{fg}")
+#let c-bg = rgb("{bg}")
+#let c-bg-dark = c-bg.darken(22%)
+#let c-accent = rgb("{accent}")
+#let c-fg = rgb("{fg}")
+#let c-muted = c-fg.transparentize(25%)
 
-#let front-panel(pw, ph, ext-right: 0mm, ext-tb: 0mm) = {{
-  box(width: pw, height: ph)[
+#let front-box(total-w, pad-l, pad-r, pad-t, pad-b) = {{
+  box(width: total-w, height: 100%, fill: c-bg, clip: true)[
     #if "{escape_str(front_img_rel)}" != "" [
-      #place(top + left, dx: 0mm, dy: -ext-tb)[
-        #image("{escape_str(front_img_rel)}", width: pw + ext-right, height: ph + 2 * ext-tb, fit: "cover")
-      ]
-      #if {"false" if cover_settings.image_has_text else "true"} and {scrim_pct} > 0 [
-        #place(top + left, dx: 0mm, dy: -ext-tb)[
-          #rect(width: pw + ext-right, height: ph + 2 * ext-tb, fill: rgb(0, 0, 0, {scrim_pct}%), stroke: none)
-        ]
-      ]
-    ] else [
-      // Vector bookstore cover frame
-      #place(center + horizon)[
-        #rect(
-          width: pw - 16mm,
-          height: ph - 16mm,
-          stroke: 0.75pt + accent-color,
-          fill: none,
-        )
-      ]
-      #place(center + horizon)[
-        #rect(
-          width: pw - 20mm,
-          height: ph - 20mm,
-          stroke: 0.3pt + accent-color,
-          fill: none,
-        )
+      #place(top + left, image("{escape_str(front_img_rel)}", width: 100%, height: 100%, fit: "cover"))
+      #if {"false" if cover_settings.image_has_text else "true"} and {scrim_transp} < 100 [
+        #place(top + left, rect(width: 100%, height: 100%, fill: c-bg-dark.transparentize({scrim_transp}%), stroke: none))
       ]
     ]
-
     #if {"false" if (front_img_rel and cover_settings.image_has_text) else "true"} [
-      #pad(x: 15mm, y: 18mm)[
+      #pad(left: pad-l, right: pad-r, top: pad-t, bottom: pad-b)[
         #set par(first-line-indent: 0pt, justify: false)
         #align(center)[
-          #if "{author_esc}" != "" [
-            #text(size: 11.5pt, tracking: 0.12em, fill: accent-color)[#upper("{author_esc}")]
+          #text(size: 19pt, weight: "bold", hyphenate: false, fill: c-fg)[{escape_content(title_str)}]
+          #if "{escape_str(subtitle_str)}" != "" [
+            #v(3mm)
+            #text(size: 11pt, style: "italic", fill: c-fg)[{escape_content(subtitle_str)}]
           ]
           #v(1fr)
-          #text(size: 24pt, weight: "bold", fill: fg-color, tracking: 0.02em)[{escape_content(m.title.strip() or "Без названия")}]
-          #if "{subtitle_esc}" != "" [
-            #v(0.5em)
-            #text(size: 11pt, style: "italic", fill: fg-color)[{escape_content(m.subtitle.strip())}]
-          ]
-          #v(0.9em)
-          #line(length: 34mm, stroke: 0.9pt + accent-color)
-          #v(1.3fr)
-          #if "{publisher_esc}" != "" or "{year_esc}" != "" [
-            #text(size: 9pt, tracking: 0.06em, fill: accent-color)[
-              #let p-str = if "{publisher_esc}" != "" and "{year_esc}" != "" {{ "{publisher_esc} • {year_esc}" }} else if "{publisher_esc}" != "" {{ "{publisher_esc}" }} else {{ "{year_esc}" }}
-              #p-str
-            ]
+          #line(length: 26mm, stroke: 0.8pt + c-accent)
+          #v(5mm)
+          #if "{escape_str(author_str)}" != "" [
+            #text(size: 11.5pt, tracking: 0.14em, fill: c-fg)[{escape_content(author_str)}]
           ]
         ]
       ]
@@ -1147,42 +1106,36 @@ def generate_cover_typ(
   ]
 }}
 
-#let back-panel(pw, ph) = {{
-  box(width: pw, height: ph)[
-    #pad(x: 15mm, y: 17mm)[
-      #set par(first-line-indent: 0pt, justify: true, leading: 0.65em)
+#let back-box(total-w, pad-l, pad-r, pad-t, pad-b) = {{
+  box(width: total-w, height: 100%, fill: c-bg, clip: true)[
+    #pad(left: pad-l, right: pad-r, top: pad-t, bottom: pad-b)[
+      #set par(justify: true, first-line-indent: 0pt, leading: 0.62em)
       #if "{escape_str(back_quote)}" != "" [
         #block(
-          stroke: (left: 1.5pt + accent-color),
+          stroke: (left: 1.5pt + c-accent),
           inset: (left: 7pt, y: 2pt),
         )[
-          #text(size: 9.5pt, style: "italic", fill: accent-color)[{back_quote_typ}]
+          #text(size: 9.2pt, style: "italic", fill: c-accent)[{back_quote_typ}]
         ]
-        #v(0.8em)
+        #v(4mm)
       ]
       #if "{escape_str(back_ann)}" != "" [
-        #text(size: 9.2pt, fill: fg-color)[
+        #text(size: 9pt, fill: c-fg)[
           {back_ann_typ}
         ]
-        #v(0.8em)
+        #v(4mm)
       ]
       #if {len(bullets_lines)} > 0 [
-        #set list(marker: text(fill: accent-color)[•], indent: 0.3em)
-        #text(size: 8.8pt, fill: fg-color)[
+        #set list(marker: text(fill: c-accent)[•], indent: 0.3em)
+        #text(size: 8.6pt, fill: c-fg)[
 {bullets_typ}
         ]
       ]
       #v(1fr)
       #if {"true" if cover_settings.show_isbn else "false"} and "{isbn_esc}" != "" [
-        #align(right)[
-          #box(
-            fill: rgb("#FFFFFF"),
-            inset: (x: 8pt, y: 5pt),
-            radius: 1.5pt,
-          )[
-            #text(size: 8.5pt, weight: "bold", fill: rgb("#111111"))[ISBN {isbn_esc}]
-          ]
-        ]
+        #line(length: 100%, stroke: 0.4pt + c-muted.transparentize(40%))
+        #v(2.5mm)
+        #text(size: 7.4pt, fill: c-muted)[ISBN {isbn_esc}]
       ]
     ]
   ]
@@ -1191,69 +1144,55 @@ def generate_cover_typ(
 
     if geom.binding_type == "spiral":
         bleed = geom.bleed_or_turn_in_mm
-        pw = geom.panel_width_mm
-        ph = geom.panel_height_mm
         marks = _crop_marks_typst_single(geom) if cover_settings.crop_marks else ""
         return common_header + f'''
 #set page(
   width: {geom.total_width_mm:.2f}mm,
   height: {geom.total_height_mm:.2f}mm,
   margin: 0mm,
-  fill: bg-color,
+  fill: c-bg,
 )
 
-// Страница 1: Лицевая обложка (пружина)
-#place(top + left, dx: {bleed:.2f}mm, dy: {bleed:.2f}mm)[
-  #front-panel({pw:.2f}mm, {ph:.2f}mm, ext-right: {bleed:.2f}mm, ext-tb: {bleed:.2f}mm)
-]
+// Страница 1: Лицевая обложка (раздельно / пружина)
+#front-box(100%, {bleed + 13.0:.2f}mm, {bleed + 13.0:.2f}mm, {bleed + 20.0:.2f}mm, {bleed + 18.0:.2f}mm)
 {marks}
 
 #pagebreak()
 
-// Страница 2: Задняя обложка (пружина)
-#place(top + left, dx: {bleed:.2f}mm, dy: {bleed:.2f}mm)[
-  #back-panel({pw:.2f}mm, {ph:.2f}mm)
-]
+// Страница 2: Задняя обложка (раздельно / пружина)
+#back-box(100%, {bleed + 14.0:.2f}mm, {bleed + 14.0:.2f}mm, {bleed + 20.0:.2f}mm, {bleed + 16.0:.2f}mm)
 {marks}
 '''
 
-    # Spread cover: soft_kbs or hardcover_7bc
+    # Spread cover: soft_kbs or hardcover_7bc using flush #grid
     bleed = geom.bleed_or_turn_in_mm
     pw = geom.panel_width_mm
-    ph = geom.panel_height_mm
     hinge = geom.hinge_mm
     spine = geom.spine_mm
+
+    back_col_w = bleed + pw + hinge
+    front_col_w = hinge + pw + bleed
+    spine_font_pt = max(6.2, min(8.8, (spine - 2.0) * 1.15)) if spine >= 5.0 else 0.0
+
+    spine_inner = ""
+    if spine >= 5.0:
+        if author_str:
+            spine_text_typ = (
+                f'*#upper("{escape_str(author_str)}")* #h(6mm) • #h(6mm) #upper("{escape_str(title_str)}")'
+            )
+        else:
+            spine_text_typ = f'*#upper("{escape_str(title_str)}")*'
+        spine_inner = f'''
+    #align(center + horizon)[
+      #rotate({spine_angle}, reflow: true)[
+        #set text(size: {spine_font_pt:.2f}pt, tracking: 0.06em, fill: c-fg)
+        {spine_text_typ}
+      ]
+    ]'''
 
     back_x = bleed
     spine_x = bleed + pw + hinge
     front_x = spine_x + spine + hinge
-
-    spine_font_pt = max(6.5, min(11.0, (spine - 2.4) * 1.65)) if spine >= 5.0 else 0.0
-    spine_label = (
-        f"{m.author.strip()}  •  {m.title.strip()}"
-        if m.author.strip()
-        else (m.title.strip() or "Без названия")
-    )
-
-    spine_block = ""
-    if spine >= 5.0:
-        spine_block = f'''
-// Корешок ({spine:.2f} мм)
-#place(top + left, dx: {spine_x:.2f}mm, dy: {bleed:.2f}mm)[
-  #box(width: {spine:.2f}mm, height: {ph:.2f}mm)[
-    #align(center + horizon)[
-      #rotate({spine_angle}, reflow: true)[
-        #box(width: {max(30.0, ph - 26.0):.2f}mm)[
-          #align(center)[
-            #text(size: {spine_font_pt:.2f}pt, weight: "semibold", fill: fg-color, tracking: 0.04em)[{escape_content(spine_label)}]
-          ]
-        ]
-      ]
-    ]
-  ]
-]
-'''
-
     marks = _crop_marks_typst_spread(geom, back_x, spine_x, front_x) if cover_settings.crop_marks else ""
 
     return common_header + f'''
@@ -1261,20 +1200,24 @@ def generate_cover_typ(
   width: {geom.total_width_mm:.2f}mm,
   height: {geom.total_height_mm:.2f}mm,
   margin: 0mm,
-  fill: bg-color,
+  fill: c-bg,
 )
 
-// Задняя сторонка
-#place(top + left, dx: {back_x:.2f}mm, dy: {bleed:.2f}mm)[
-  #back-panel({pw:.2f}mm, {ph:.2f}mm)
-]
+#grid(
+  columns: ({back_col_w:.2f}mm, {spine:.2f}mm, {front_col_w:.2f}mm),
+  rows: ({geom.total_height_mm:.2f}mm,),
+  gutter: 0pt,
 
-{spine_block}
+  // Задник
+  back-box({back_col_w:.2f}mm, {bleed + 14.0:.2f}mm, {hinge + 14.0:.2f}mm, {bleed + 20.0:.2f}mm, {bleed + 16.0:.2f}mm),
 
-// Лицевая сторонка
-#place(top + left, dx: {front_x:.2f}mm, dy: {bleed:.2f}mm)[
-  #front-panel({pw:.2f}mm, {ph:.2f}mm, ext-right: {bleed:.2f}mm, ext-tb: {bleed:.2f}mm)
-]
+  // Корешок ({spine:.2f} мм)
+  box(width: {spine:.2f}mm, height: 100%, fill: c-bg-dark)[{spine_inner}
+  ],
+
+  // Лицо
+  front-box({front_col_w:.2f}mm, {hinge + 13.0:.2f}mm, {bleed + 13.0:.2f}mm, {bleed + 20.0:.2f}mm, {bleed + 18.0:.2f}mm),
+)
 
 {marks}
 '''
@@ -1329,10 +1272,7 @@ def apply_excluded_pages_to_pdf(
     dst_pdf: Path,
     excluded_1based: set[int],
 ) -> Tuple[int, int]:
-    """Copy src_pdf to dst_pdf omitting 1-based page numbers in excluded_1based.
-
-    Returns (raw_page_count, new_page_count). Never removes all pages.
-    """
+    """Copy src_pdf to dst_pdf omitting 1-based page numbers in excluded_1based."""
     src = fitz.open(str(src_pdf))
     dst = fitz.open()
     try:
@@ -1368,7 +1308,6 @@ def compile_book_and_cover(
     assets = _AssetCollector(build_dir / "assets")
     font_paths = collect_font_paths(extra_font_dirs)
 
-    # 1. Write template.typ and book.typ
     template_path = build_dir / "template.typ"
     book_typ_path = build_dir / "book.typ"
     raw_pdf_path = build_dir / "block_raw.pdf"
@@ -1377,7 +1316,6 @@ def compile_book_and_cover(
     template_path.write_text(generate_template_typ(), encoding="utf-8")
     book_typ_path.write_text(generate_book_typ(doc, block_settings, assets), encoding="utf-8")
 
-    # 2. Compile block_raw.pdf
     target_compile_path = raw_pdf_path if excluded_pages else block_pdf_path
     try:
         typst.compile(
@@ -1389,12 +1327,10 @@ def compile_book_and_cover(
     except Exception as exc:
         raise RuntimeError(f"Ошибка компиляции книжного блока в Typst:\n{exc}") from exc
 
-    # 3. Optionally exclude specific pages & inspect final page count / bookmarks
     active_excluded: List[int] = []
     if excluded_pages:
         raw_total, _new_total = apply_excluded_pages_to_pdf(raw_pdf_path, block_pdf_path, excluded_pages)
         active_excluded = sorted(p for p in excluded_pages if 1 <= p <= raw_total)
-        # Re-read chapter TOC from raw PDF and remap page indices after exclusions
         _, raw_chapters = _inspect_compiled_block_pdf(raw_pdf_path)
         block_pages, _ = _inspect_compiled_block_pdf(block_pdf_path)
         chapter_pages = []
@@ -1416,7 +1352,6 @@ def compile_book_and_cover(
         excluded_pages=active_excluded,
     )
 
-    # 4. Generate & compile cover.typ with exact compiled page count
     if compile_cover:
         geom = calculate_cover_geometry(block_pages, block_settings, cover_settings)
         cover_typ_path = build_dir / "cover.typ"
@@ -1460,16 +1395,13 @@ def create_trial_print_pdf(block_pdf_path: Path, chapter_pages: List[Tuple[str, 
         total = src.page_count
         selected: List[int] = []
 
-        # Page 1: Title page (0-indexed: 0)
         if total >= 1:
             selected.append(0)
-        # Page 3: TOC (0-indexed: 2) if exists, else page 2
         if total >= 3:
             selected.append(2)
         elif total >= 2:
             selected.append(1)
 
-        # First chapter start + next page (2-page spread)
         first_ch_idx = None
         if chapter_pages:
             p = chapter_pages[0][1] - 1
@@ -1482,7 +1414,6 @@ def create_trial_print_pdf(block_pdf_path: Path, chapter_pages: List[Tuple[str, 
             if 0 <= idx < total and idx not in selected:
                 selected.append(idx)
 
-        # Fill up to 4 pages if fewer were picked
         for idx in range(total):
             if len(selected) >= 4:
                 break
